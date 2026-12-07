@@ -1,26 +1,40 @@
 package main
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+
+	"codeberg.org/piotrkrzysztof/ksef-cli/internal/config"
 )
 
+// defaultEnv is the KSeF environment of a tool that has been told none: the
+// one where nothing is legally binding.
+const defaultEnv = "test"
+
+// Config is what the config file and the environment say. Connection goes to
+// the code that talks to KSeF, ConvertOptions to the code that converts.
 type Config struct {
-	Env      string // test | demo | prod
-	NIP      string
-	Token    string // $KSEF_TOKEN overrides the config file
-	CacheDir string
+	Path string // the file that was read, empty when there is none
+	Connection
 	// default options for `ksef convert`
 	ConvertOptions string
 }
 
-// xdgPath returns $envVar/suffix, or ~/fallback/suffix when the variable is unset
+// Connection is the part of the config that says how to reach KSeF.
+type Connection struct {
+	Env      string // one of the api environments
+	NIP      string
+	Token    string // a non-empty $KSEF_TOKEN overrides the file
+	CacheDir string
+}
+
+// xdgPath returns $envVar/suffix, or ~/fallback/suffix when the variable is
+// unset. It returns "" when there is no home directory to fall back on.
 func xdgPath(envVar, fallback, suffix string) string {
 	dir := os.Getenv(envVar)
 	if dir == "" {
@@ -42,19 +56,23 @@ func configPath() (path string, explicit bool) {
 	return xdgPath("XDG_CONFIG_HOME", ".config", "ksef.conf"), false
 }
 
-// loadConfig reads $KSEF_CONFIG if set (it must exist - the user asked for that exact file),
-// else $XDG_CONFIG_HOME/ksef.conf (default ~/.config/ksef.conf).
-// At the default path only a missing file is fine; an existing-but-unreadable
-// config is an error.
+// loadConfig reads the file named by $KSEF_CONFIG, which must exist, or else
+// ksef.conf in the config directory. At the default path only a missing file is
+// fine; an unreadable one is an error. $KSEF_TOKEN overrides the file's token.
 func loadConfig() (*Config, error) {
-	cfg := &Config{Env: "test"}
+	cfg := &Config{Connection: Connection{Env: defaultEnv}}
 
 	path, explicit := configPath()
 	if path != "" {
 		f, err := os.Open(path)
 		switch {
 		case err == nil:
-			parseErr := parseConfig(f, cfg)
+			cfg.Path = path
+			parseErr := cfg.readFile(f)
+			if parseErr == nil && cfg.Token != "" {
+				warnIfReadable(f, path)
+			}
+
 			_ = f.Close() // only read
 			if parseErr != nil {
 				return nil, fmt.Errorf("%s: %w", path, parseErr)
@@ -75,72 +93,89 @@ func loadConfig() (*Config, error) {
 		}
 	}
 
-	if _, ok := baseURLs[cfg.Env]; !ok {
-		return nil, fmt.Errorf("env must be test|demo|prod, got %q", cfg.Env)
-	}
-
 	return cfg, nil
 }
 
-// parseConfig reads key=value shell-style lines.
-func parseConfig(r io.Reader, cfg *Config) error {
-	sc := bufio.NewScanner(r)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
+// readFile parses the open config file and lays what it sets over cfg.
+func (cfg *Config) readFile(f *os.File) error {
+	parsed, err := config.Parse(f)
+	if err != nil {
+		return err
+	}
 
-		key, rawVal, ok := strings.Cut(line, "=")
+	if parsed.Env != "" {
+		cfg.Env = parsed.Env
+	}
+
+	cfg.NIP = parsed.NIP
+	cfg.Token = parsed.Token
+	cfg.ConvertOptions = parsed.ConvertOptions
+
+	if parsed.CacheDir != "" {
+		dir, ok := expandHome(parsed.CacheDir)
 		if !ok {
-			return fmt.Errorf("not a key=value line: %q", line)
+			return errors.New("cache_dir starts with ~ and the home directory is unknown")
 		}
 
-		val := parseValue(rawVal)
-		switch strings.TrimSpace(key) {
-		case "env":
-			cfg.Env = val
-		case "nip":
-			cfg.NIP = val
-		case "ksef_token":
-			cfg.Token = val
-		case "cache_dir":
-			cfg.CacheDir = expandHome(val)
-		case "convert_options":
-			cfg.ConvertOptions = val
-		}
+		cfg.CacheDir = dir
 	}
-	return sc.Err()
+
+	return nil
 }
 
-// parseValue reads a value the way the shell would.
-func parseValue(s string) string {
-	if q := strings.TrimLeft(s, " \t"); len(q) != len(s) && strings.HasPrefix(q, "#") {
-		return ""
+// cmdConfig prints the settings in force, one key=value per line, for other
+// programs to read instead of parsing the file. The token is never printed.
+func cmdConfig(args []string) error {
+	if err := parseNoArguments("config", args); err != nil {
+		return err
 	}
 
-	s = strings.TrimSpace(s)
-	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') {
-		if end := strings.IndexByte(s[1:], s[0]); end >= 0 {
-			return s[1 : 1+end]
-		}
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
 	}
 
-	for i := 1; i < len(s); i++ {
-		if s[i] == '#' && (s[i-1] == ' ' || s[i-1] == '\t') {
-			s = s[:i]
-			break
-		}
+	token := "unset"
+	if cfg.Token != "" {
+		token = "set"
 	}
 
-	return strings.TrimSpace(s)
+	fmt.Printf("config=%s\nenv=%s\nnip=%s\nksef_token=%s\ncache_dir=%s\nconvert_options=%s\n",
+		cfg.Path, cfg.Env, cfg.NIP, token, cfg.CacheDir, cfg.ConvertOptions)
+
+	return nil
 }
 
-func expandHome(path string) string {
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, path[1:])
-		}
+// warnIfReadable warns about the open config file f at path; the caller calls
+// it only for a file that holds a token. Any group or other permission bit
+// counts as accessible to other users. It is skipped on Windows, where the mode
+// bits do not describe who can read the file.
+func warnIfReadable(f *os.File, path string) {
+	if runtime.GOOS == "windows" {
+		return
 	}
-	return path
+
+	st, err := f.Stat()
+	if err != nil || st.Mode().Perm()&0o077 == 0 {
+		return
+	}
+
+	warn(fmt.Sprintf("%s holds ksef_token and is accessible to other users - run: chmod 600 %s",
+		path, path))
+}
+
+// expandHome replaces a leading ~ or ~/ with the home directory. ~user is not
+// expanded, and the path is returned unchanged, with false, when the home
+// directory is unknown.
+func expandHome(path string) (string, bool) {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path, true
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path, false
+	}
+
+	return filepath.Join(home, path[1:]), true
 }

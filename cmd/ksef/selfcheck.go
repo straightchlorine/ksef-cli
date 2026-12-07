@@ -1,85 +1,93 @@
 package main
 
 import (
-	"bytes"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
 	"fmt"
 	"os"
+
+	"codeberg.org/piotrkrzysztof/ksef-cli/internal/api"
 )
 
-// cmdSelfcheck proves the crypto envelope works on this machine: AES and
-// RSA-OAEP round-trips with throwaway keys, then an encrypt against KSeF's
-// live published public key. An unreachable KSeF degrades to a warning.
-// With a token configured it also logs in, and a failed login is an error.
-func cmdSelfcheck() error {
+// selfcheckMessage is what the round-trips encrypt.
+var selfcheckMessage = []byte("ksef crypto self-check")
+
+// cmdSelfcheck checks the crypto with throwaway keys and fetches KSeF's public
+// key live, not from the cache. It warns and returns nil only when KSeF cannot
+// be reached, and fails on any other problem with the key. With a token it also
+// logs in, and a failed login is an error.
+func cmdSelfcheck(args []string) error {
+	if err := parseNoArguments("selfcheck", args); err != nil {
+		return err
+	}
+
 	cfg, err := loadConfig()
 	if err != nil {
 		return err
 	}
 
-	msg := []byte("ksef crypto self-check")
-	ok := paint(os.Stdout, green, "[  OK  ]")
-
-	key, iv, ct, err := aesEncrypt(msg)
-	if err != nil {
-		return fmt.Errorf("AES encrypt: %w", err)
+	ok := tag(os.Stdout, green, "OK")
+	if err := checkLocalCrypto(ok); err != nil {
+		return err
 	}
 
-	pt, err := aesDecrypt(key, iv, ct)
-	if err != nil {
-		return fmt.Errorf("AES decrypt: %w", err)
+	c := newClient(cfg.Connection)
+	if reachable, err := checkLiveKey(c, ok); err != nil || !reachable {
+		return err
 	}
-
-	if !bytes.Equal(msg, pt) {
-		return fmt.Errorf("AES round-trip mismatch")
-	}
-	fmt.Println(ok, "AES-256-CBC round-trip")
-
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return fmt.Errorf("RSA keygen: %w", err)
-	}
-
-	enc, err := rsaOAEPEncrypt(&rsaKey.PublicKey, msg)
-	if err != nil {
-		return fmt.Errorf("RSA-OAEP encrypt: %w", err)
-	}
-
-	dec, err := rsa.DecryptOAEP(sha256.New(), nil, rsaKey, enc, nil)
-	if err != nil {
-		return fmt.Errorf("RSA-OAEP decrypt: %w", err)
-	}
-
-	if !bytes.Equal(msg, dec) {
-		return fmt.Errorf("RSA-OAEP round-trip mismatch")
-	}
-	fmt.Println(ok, "RSA-OAEP-SHA256 round-trip")
-
-	pub, _, err := publicKeyFor(cfg, "SymmetricKeyEncryption")
-	if err != nil {
-		fmt.Printf("%s could not fetch KSeF's public key (%s): %v\n",
-			paint(os.Stdout, yellow, "[ WARN ]"), envTag(os.Stdout, cfg.Env), err)
-		return nil
-	}
-
-	if _, err := rsaOAEPEncrypt(pub, msg); err != nil {
-		return fmt.Errorf("RSA-OAEP against KSeF's key: %w", err)
-	}
-	fmt.Printf("%s RSA-OAEP against KSeF's live published public key (%s)\n",
-		ok, envTag(os.Stdout, cfg.Env))
 
 	if cfg.Token == "" {
-		fmt.Println(paint(os.Stdout, cyan, "[ SKIP ]"), "KSeF login - no token configured")
+		fmt.Println(tag(os.Stdout, cyan, "SKIP"), "KSeF login - no token configured")
 		hint("Set it with: export KSEF_TOKEN='...'")
+
 		return nil
 	}
 
-	if _, err := authenticate(cfg); err != nil {
-		return fmt.Errorf("KSeF login: %w", err)
+	if _, err := c.Authenticate(); err != nil {
+		return fmt.Errorf("KSeF login: %w", advised(c, err))
 	}
+
 	fmt.Printf("%s KSeF login (%s, nip=%s)\n", ok, envTag(os.Stdout, cfg.Env), cfg.NIP)
 	hint("Ready. Next: ksef send FILE.xml, or ksef convert --send INVOICE.json")
+
 	return nil
+}
+
+// checkLocalCrypto runs the round-trips that need no network.
+func checkLocalCrypto(ok string) error {
+	if err := api.AESRoundTrip(selfcheckMessage); err != nil {
+		return err
+	}
+
+	fmt.Println(ok, "AES-256-CBC round-trip")
+
+	if err := api.RSARoundTrip(selfcheckMessage); err != nil {
+		return err
+	}
+
+	fmt.Println(ok, "RSA-OAEP-SHA256 round-trip")
+
+	return nil
+}
+
+// checkLiveKey encrypts with the public key KSeF publishes now. reachable is
+// false after the warning that KSeF could not be reached; any other problem
+// with the key is the error.
+func checkLiveKey(c *api.Client, ok string) (reachable bool, err error) {
+	pub, _, err := c.FetchPublicKey("SymmetricKeyEncryption")
+	if api.IsUnreachable(err) {
+		fmt.Printf("%s could not fetch KSeF's public key (%s): %v\n",
+			tag(os.Stdout, yellow, "WARN"), envTag(os.Stdout, c.Env), err)
+
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("KSeF's public key: %w", err)
+	}
+
+	if _, err := api.RSAOAEPEncrypt(pub, selfcheckMessage); err != nil {
+		return false, fmt.Errorf("RSA-OAEP against KSeF's key: %w", err)
+	}
+
+	fmt.Printf("%s RSA-OAEP against KSeF's live published public key (%s)\n", ok, envTag(os.Stdout, c.Env))
+
+	return true, nil
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,13 +50,7 @@ func (c *Client) certList(useCache bool) (certs []publicKeyCert, cached bool, er
 		}
 	}
 
-	base, err := c.resolveBaseURL()
-	if err != nil {
-		return nil, false, err
-	}
-
-	url := base + "/security/public-key-certificates"
-	body, err := c.apiCall("GET", url, "", nil)
+	certs, err = c.downloadCerts()
 	if err != nil {
 		if certs, cacheErr := readCerts(cache); cacheErr == nil {
 			c.warn(fmt.Sprintf("%v - using cached public keys", err))
@@ -65,15 +60,33 @@ func (c *Client) certList(useCache bool) (certs []publicKeyCert, cached bool, er
 		return nil, false, err
 	}
 
+	return certs, false, nil
+}
+
+// downloadCerts asks KSeF for the certificate list and caches the answer. It
+// never falls back to an older cache.
+func (c *Client) downloadCerts() ([]publicKeyCert, error) {
+	base, err := c.resolveBaseURL()
+	if err != nil {
+		return nil, err
+	}
+
+	endpoint := base + "/security/public-key-certificates"
+	body, err := c.apiCall("GET", endpoint, "", nil)
+	if err != nil {
+		return nil, err
+	}
+
+	var certs []publicKeyCert
 	if err := json.Unmarshal(body, &certs); err != nil {
-		return nil, false, fmt.Errorf("%s: %w", url, err)
+		return nil, fmt.Errorf("%s: %w", endpoint, err)
 	}
 
 	if err := os.MkdirAll(c.CacheDir, 0o700); err == nil {
-		_ = os.WriteFile(cache, body, 0o600)
+		_ = os.WriteFile(c.certCachePath(), body, 0o600)
 	}
 
-	return certs, false, nil
+	return certs, nil
 }
 
 func (c *Client) certCachePath() string {
@@ -144,6 +157,36 @@ func (c *Client) PublicKeyFor(usage string) (*rsa.PublicKey, string, error) {
 		return nil, "", err
 	}
 
+	return keyOf(picked)
+}
+
+// FetchPublicKey is PublicKeyFor for a caller that wants KSeF's answer of now:
+// it never reads the cache and never falls back to it, so a failure to reach
+// KSeF is an error. A transport error comes back as IsUnreachable says.
+func (c *Client) FetchPublicKey(usage string) (*rsa.PublicKey, string, error) {
+	certs, err := c.downloadCerts()
+	if err != nil {
+		return nil, "", err
+	}
+
+	picked, err := pickCert(certs, usage, c.now())
+	if err != nil {
+		return nil, "", err
+	}
+
+	return keyOf(picked)
+}
+
+// IsUnreachable says whether err is a transport error: the request got no
+// answer from KSeF, as with no network, a DNS failure or a timeout.
+func IsUnreachable(err error) bool {
+	var urlErr *url.Error
+
+	return errors.As(err, &urlErr)
+}
+
+// keyOf is the RSA public key of a picked certificate, with its publicKeyId.
+func keyOf(picked *publicKeyCert) (*rsa.PublicKey, string, error) {
 	der, err := base64.StdEncoding.DecodeString(picked.Certificate)
 	if err != nil {
 		return nil, "", fmt.Errorf("certificate %s: %w", picked.PublicKeyID, err)

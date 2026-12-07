@@ -2,311 +2,26 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"codeberg.org/piotrkrzysztof/ksef-cli/internal/api"
 )
 
-// invoifyJSON is a two-line PLN invoice the way Invoify exports it: numbers as
-// strings, and the date as local midnight in UTC (1 March in Poland).
-func invoifyJSON(edit func(string) string) []byte {
-	s := `{
-  "sender": {"name": "Jan & Syn <sp. j.>", "address": "Prosta 1", "zipCode": "00-001",
-    "city": "Warszawa", "country": "Poland", "email": "", "phone": "+48 600 100 200",
-    "customInputs": [{"key": "NIP", "value": "123-456-32-18"}]},
-  "receiver": {"name": "Kupiec", "address": "Krzywa 2", "zipCode": "00-002",
-    "city": "Kraków", "country": "Polska", "email": "", "phone": "",
-    "customInputs": [{"key": "nip", "value": "9999999999"}]},
-  "details": {"invoiceNumber": "FV/1", "invoiceDate": "2026-02-28T23:00:00.000Z",
-    "currency": "PLN",
-    "items": [{"name": "Usługa", "quantity": "2", "unitPrice": "100.50"},
-              {"name": "Dojazd", "quantity": 1, "unitPrice": 49}],
-    "taxDetails": {"amount": 0}, "discountDetails": {"amount": 0},
-    "shippingDetails": {"cost": 0}, "totalAmount": 250}
-}`
-
-	if edit != nil {
-		s = edit(s)
-	}
-
-	return []byte(s)
-}
-
-var testNow = time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC)
-
-func TestConvert(t *testing.T) {
-	out, err := convertInvoify(invoifyJSON(nil), convertOpts{SaleDate: "2026-02-27"}, testNow)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	head, err := parseInvoiceHead(out)
-	if err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-
-	if head.SellerNIP != "1234563218" || head.IssueDate != "2026-03-01" ||
-		head.Form.SystemCode != "FA (3)" {
-		t.Errorf("head %+v", head)
-	}
-
-	for _, want := range []string{
-		"<Nazwa>Jan &amp; Syn &lt;sp. j.&gt;</Nazwa>",
-		"<NIP>9999999999</NIP>",
-		"<Telefon>+48600100200</Telefon>",
-		"<P_6>2026-02-27</P_6>",
-		"<P_13_7>250.00</P_13_7>",
-		"<P_8B>2</P_8B>",
-		"<P_9B>100.50</P_9B>",
-		"<P_11A>201.00</P_11A>",
-		"<NrWierszaFa>2</NrWierszaFa>",
-		"<P_19A>art. 113 ust. 1 ",
-		"<DataWytworzeniaFa>2026-03-02T10:00:00Z</DataWytworzeniaFa>",
-	} {
-		if !strings.Contains(string(out), want) {
-			t.Errorf("missing %s", want)
-		}
-	}
-
-	for _, unwanted := range []string{"KursWaluty", "<Platnosc>", "<Stopka>", "<Email>", "<P_8A>"} {
-		if strings.Contains(string(out), unwanted) {
-			t.Errorf("unexpected %s", unwanted)
-		}
-	}
-}
-
-// A foreign buyer: country and VAT number come from the invoice, the rate from
-// NBP for the day before the invoice date.
-func TestConvertForeign(t *testing.T) {
-	var asked string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked = r.URL.Path
-		_, _ = w.Write([]byte(`{"rates":[{"no":"1/A","effectiveDate":"2026-02-26","mid":4.2},
-			{"no":"2/A","effectiveDate":"2026-02-27","mid":4.3955}]}`))
-	}))
-	defer srv.Close()
-
-	old := nbpURL
-	nbpURL = srv.URL
-	defer func() { nbpURL = old }()
-
-	foreign := func(country, custom string) []byte {
-		return invoifyJSON(func(s string) string {
-			s = strings.Replace(s, `"PLN"`, `"EUR"`, 1)
-			s = strings.Replace(s, `"Polska"`, `"`+country+`"`, 1)
-			return strings.Replace(s, `{"key": "nip", "value": "9999999999"}`, custom, 1)
-		})
-	}
-
-	for name, tc := range map[string]struct {
-		in   []byte
-		opts convertOpts
-		want []string
-	}{
-		"VAT number from the invoice": {
-			foreign("Germany", `{"key": "VAT", "value": "DE 450511115"}`), convertOpts{},
-			[]string{"<KodUE>DE</KodUE>\n      <NrVatUE>450511115</NrVatUE>",
-				"<KodKraju>DE</KodKraju>\n      <AdresL1>Krzywa 2", "<KursWaluty>4.3955<"},
-		},
-		"buyer id and unit as options": {
-			foreign("Niemcy", ""),
-			convertOpts{BuyerID: "HRB 1", Unit: "szt.", RateDate: "2026-02-28"},
-			[]string{"<KodKraju>DE</KodKraju>\n      <NrID>HRB 1</NrID>", "<P_8A>szt.</P_8A>"},
-		},
-		"explicit rate, unknown country as option": {
-			foreign("Atlantis", ""), convertOpts{BuyerCountry: "xx", Rate: "4,5"},
-			[]string{"<KodKraju>XX</KodKraju>", "<BrakID>1</BrakID>", "<KursWaluty>4.5<"},
-		},
-	} {
-		out, err := convertInvoify(tc.in, tc.opts, testNow)
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
-			continue
-		}
-
-		for _, want := range tc.want {
-			if !strings.Contains(string(out), want) {
-				t.Errorf("%s: missing %s\n%s", name, want, out)
-			}
-		}
-	}
-
-	// the default rate day follows the sale date, unless the invoice comes first
-	for name, tc := range map[string]struct {
-		opts convertOpts
-		want string
-	}{
-		"no sale date":      {convertOpts{}, "/eur/2026-02-18/2026-02-28/"},
-		"sale before issue": {convertOpts{SaleDate: "2026-01-31"}, "/eur/2026-01-20/2026-01-30/"},
-		"sale month end":    {convertOpts{SaleDate: "prev-month-end"}, "/eur/2026-02-17/2026-02-27/"},
-		"sale after issue":  {convertOpts{SaleDate: "2026-03-15"}, "/eur/2026-02-18/2026-02-28/"},
-		"rate date wins": {
-			convertOpts{SaleDate: "2026-01-31", RateDate: "2026-02-10"}, "/eur/2026-01-31/2026-02-10/"},
-	} {
-		asked = ""
-		if _, err := convertInvoify(foreign("Germany", ""), tc.opts, testNow); err != nil {
-			t.Errorf("%s: %v", name, err)
-		}
-		if asked != tc.want {
-			t.Errorf("%s: NBP asked %q, want %q", name, asked, tc.want)
-		}
-	}
-
-	unknown := foreign("Atlantis", "")
-	if _, err := convertInvoify(unknown, convertOpts{Rate: "4.5"}, testNow); err == nil {
-		t.Error("an unknown country without --buyer-country should be refused")
-	}
-
-	bad := foreign("Germany", `{"key": "VAT", "value": "143/153/21302"}`)
-	if _, err := convertInvoify(bad, convertOpts{Rate: "4.5"}, testNow); err == nil {
-		t.Error("a VAT field that is not an EU VAT number should be refused")
-	}
-}
-
-// Invoify's XML export gives the same invoice as its JSON export.
-func TestConvertXMLInput(t *testing.T) {
-	in := []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<root>
-  <sender><name>Jan &amp; Syn &lt;sp. j.&gt;</name><address>Prosta 1</address>
-    <zipCode>00-001</zipCode><city>Warszawa</city><country>Poland</country><email/>
-    <phone>+48 600 100 200</phone>
-    <customInputs><key>NIP</key><value>123-456-32-18</value></customInputs></sender>
-  <receiver><name>Kupiec</name><address>Krzywa 2</address><zipCode>00-002</zipCode>
-    <city>Kraków</city><country>Polska</country><email/><phone/>
-    <customInputs><key>nip</key><value>9999999999</value></customInputs></receiver>
-  <details><invoiceNumber>FV/1</invoiceNumber><invoiceDate>March 1, 2026</invoiceDate>
-    <currency>PLN</currency>
-    <items><name>Usługa</name><quantity>2</quantity><unitPrice>100.50</unitPrice></items>
-    <items><name>Dojazd</name><quantity>1</quantity><unitPrice>49</unitPrice></items>
-    <taxDetails><amount>0</amount><taxID/></taxDetails>
-    <totalAmount>250</totalAmount></details>
-</root>`)
-
-	fromXML, err := convertInvoify(in, convertOpts{}, testNow)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	fromJSON, err := convertInvoify(invoifyJSON(nil), convertOpts{}, testNow)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if string(fromXML) != string(fromJSON) {
-		t.Errorf("XML input gives\n%s\nJSON input gives\n%s", fromXML, fromJSON)
-	}
-}
-
-// The sale date as the end of the previous month, and the paid date as today
-// or a given day.
-func TestConvertSaleAndPaidDates(t *testing.T) {
-	due := func(date string) []byte {
-		return invoifyJSON(func(s string) string {
-			return strings.Replace(s, `"currency":`, `"dueDate": "`+date+`", "currency":`, 1)
-		})
-	}
-
-	for name, tc := range map[string]struct {
-		in   []byte
-		opts convertOpts
-		want string
-	}{
-		"sale date": {
-			invoifyJSON(nil), convertOpts{SaleDate: "prev-month-end"}, "<P_6>2026-02-28</P_6>"},
-		"paid today": {
-			due("2026-03-01"), convertOpts{Paid: true}, "<DataZaplaty>2026-03-02<"},
-		"due date as an option": {
-			due("2026-03-15"), convertOpts{DueDate: "2026-03-20"}, "<Termin>2026-03-20</Termin>"},
-		"payment form": {
-			invoifyJSON(nil), convertOpts{Payment: "Cash"},
-			"<Platnosc>\n      <FormaPlatnosci>1</FormaPlatnosci>\n    </Platnosc>"},
-		"paid on a date": {
-			due("2026-03-15"), convertOpts{PaidDate: "2026-03-05"},
-			"<Zaplacono>1</Zaplacono>\n      <DataZaplaty>2026-03-05<"},
-	} {
-		out, err := convertInvoify(tc.in, tc.opts, testNow)
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
-		} else if !strings.Contains(string(out), tc.want) {
-			t.Errorf("%s: missing %s\n%s", name, tc.want, out)
-		}
-	}
-}
-
-// What Invoify carries beyond the basics lands on the invoice: item
-// description, payment terms, order number, SWIFT and unknown custom fields.
-func TestConvertCarriesExtras(t *testing.T) {
-	in := invoifyJSON(func(s string) string {
-		s = strings.Replace(s, `{"key": "nip", "value": "9999999999"}`,
-			`{"key": "nip", "value": "9999999999"}, {"key": "Steuernummer", "value": "12/3"}`, 1)
-		s = strings.Replace(s, `{"key": "NIP", "value": "123-456-32-18"}`,
-			`{"key": "NIP", "value": "123-456-32-18"}, {"key": "swift", "value": "ALBPPLPW"}`, 1)
-		s = strings.Replace(s, `"name": "Usługa",`, `"name": "Usługa", "description": "Opis <1>",`, 1)
-		return strings.Replace(s, `"currency":`,
-			`"purchaseOrderNumber": "PO-1", "paymentTerms": "7 dni", "currency":`, 1)
-	})
-
-	out, err := convertInvoify(in, convertOpts{Paid: true, Place: "Wrocław"}, testNow)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for _, want := range []string{
-		"<P_1M>Wrocław</P_1M>",
-		"<NrWiersza>1</NrWiersza>\n      <Klucz>Opis</Klucz>\n      <Wartosc>Opis &lt;1&gt;</Wartosc>",
-		"<Klucz>Warunki płatności</Klucz>\n      <Wartosc>7 dni</Wartosc>",
-		"<Klucz>Nabywca: Steuernummer</Klucz>\n      <Wartosc>12/3</Wartosc>",
-		"<NrZamowienia>PO-1</NrZamowienia>",
-	} {
-		if !strings.Contains(string(out), want) {
-			t.Errorf("missing %s\n%s", want, out)
-		}
-	}
-
-	if strings.Contains(string(out), "SWIFT") {
-		t.Error("SWIFT without a bank account has nowhere to go")
-	}
-
-	want := [][2]string{{"not set", "sale date (--sale-date)"}}
-	if got := convertNotes(out); !reflect.DeepEqual(got, want) {
-		t.Errorf("notes %q, want %q", got, want)
-	}
-}
-
-// convert_options is split like a shell line, quotes included.
-func TestSplitArgs(t *testing.T) {
-	for in, want := range map[string][]string{
-		``:                                 nil,
-		`--paid  --unit szt.`:              {"--paid", "--unit", "szt."},
-		`--unit ""`:                        {"--unit", ""},
-		`--place "Nowy Sącz" --paid`:       {"--place", "Nowy Sącz", "--paid"},
-		`--exemption 'art. 43 "x"' --paid`: {"--exemption", `art. 43 "x"`, "--paid"},
-		`--buyer-id HRB" 1"`:               {"--buyer-id", "HRB 1"},
-	} {
-		got, err := splitArgs(in)
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Errorf("splitArgs(%q) = %q, %v; want %q", in, got, err, want)
-		}
-	}
-
-	if _, err := splitArgs(`--place "Nowy`); err == nil {
-		t.Error("an unclosed quote should be an error")
-	}
-}
-
-// The whole command: config defaults with quotes, overridden on the command line.
-func TestCmdConvert(t *testing.T) {
+func TestConvertLayersFileAndLineOptions(t *testing.T) {
 	dir := t.TempDir()
 	in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "out.xml")
 	conf := filepath.Join(dir, "ksef.conf")
-	_ = os.WriteFile(in, invoifyJSON(nil), 0o600) // a missing input fails the command below
+	writeFile(t, in, invoifyJSON(nil))
 	options := `convert_options=--unit "" --place "Nowy Sącz" --paid-date 2026-03-01`
-	_ = os.WriteFile(conf, []byte(options+"\n"), 0o600)
+	writeFile(t, conf, []byte(options+"\n"))
 	t.Setenv("KSEF_CONFIG", conf)
 
 	if err := cmdConvert([]string{"--paid-date", "2026-03-05", in, out}); err != nil {
@@ -329,90 +44,40 @@ func TestCmdConvert(t *testing.T) {
 	}
 }
 
-// Invoify's percentage tax becomes the VAT rate: its prices are net and its
-// total is gross.
-func TestConvertVAT(t *testing.T) {
-	withTax := func(tax, total string) []byte {
-		return invoifyJSON(func(s string) string {
-			s = strings.Replace(s, `"taxDetails": {"amount": 0}`, `"taxDetails": `+tax, 1)
-			return strings.Replace(s, `"totalAmount": 250`, `"totalAmount": `+total, 1)
-		})
-	}
-
-	out, err := convertInvoify(withTax(`{"amount": "23", "amountType": "percentage"}`, "307.5"),
-		convertOpts{}, testNow)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for _, want := range []string{
-		"<P_13_1>250.00</P_13_1>\n    <P_14_1>57.50</P_14_1>\n    <P_15>307.50</P_15>",
-		"<P_9A>100.50</P_9A>\n      <P_11>201.00</P_11>\n      <P_12>23</P_12>",
-		"<P_19N>1</P_19N>",
-	} {
-		if !strings.Contains(string(out), want) {
-			t.Errorf("missing %s\n%s", want, out)
-		}
-	}
-
-	for name, in := range map[string][]byte{
-		"net total":    withTax(`{"amount": 23, "amountType": "percentage"}`, "250"),
-		"fixed amount": withTax(`{"amount": 57.5, "amountType": "amount"}`, "307.5"),
-		"unknown rate": withTax(`{"amount": 7, "amountType": "percentage"}`, "267.5"),
-		"fraction":     withTax(`{"amount": 8.5, "amountType": "percentage"}`, "271.25"),
-		"foreign money": bytes.Replace(
-			withTax(`{"amount": 23, "amountType": "percentage"}`, "307.5"),
-			[]byte(`"PLN"`), []byte(`"EUR"`), 1),
-	} {
-		if _, err := convertInvoify(in, convertOpts{Rate: ""}, testNow); err == nil {
-			t.Errorf("%s: should be refused", name)
-		}
-	}
-
-	// an exemption basis from the options does not fit an invoice with VAT
-	in := withTax(`{"amount": 8, "amountType": "percentage"}`, "270")
-	if _, err := convertInvoify(in, convertOpts{Exemption: "art. 43"}, testNow); err == nil {
-		t.Error("VAT with --exemption should be refused")
-	}
-	if out, err := convertInvoify(in, convertOpts{}, testNow); err != nil ||
-		!strings.Contains(string(out), "<P_13_2>250.00</P_13_2>\n    <P_14_2>20.00</P_14_2>") {
-		t.Errorf("8%%: %v\n%s", err, out)
-	}
-}
-
-// convert --send: the invoice is written, shown, and sent only on a yes.
 func TestConvertSend(t *testing.T) {
-	useFake(t, fakeKSeF(t, 200, 200))
-	fakeInvoice = "" // whatever convert wrote
+	c, srv := fakeKSeF(t, 200, 200)
+	c.NIP, srv.NIP = sampleSellerNIP, sampleSellerNIP
+	useFake(t, c)
+	srv.Invoice = "" // whatever convert wrote
 	dir := t.TempDir()
 	in := filepath.Join(dir, "faktura.json")
 	out, upo := filepath.Join(dir, "faktura.xml"), filepath.Join(dir, "faktura.upo.xml")
-	_ = os.WriteFile(in, invoifyJSON(nil), 0o600) // a missing input fails the command below
+	writeFile(t, in, invoifyJSON(nil))
 	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
 
-	// no answer at all is an error, and nothing is sent
-	stdin = strings.NewReader("")
+	withStdin(t, "")
 	if err := cmdConvert([]string{"--send", in}); err == nil || exists(upo) {
 		t.Errorf("no answer: err %v, sent %v", err, exists(upo))
 	}
 
-	// anything but yes: written, not sent, no error
-	for _, answer := range []string{"n\n", "\n", "maybe\n"} {
-		stdin = strings.NewReader(answer)
+	declines := []string{"n\n", "\n", "maybe\n"}
+	for _, answer := range declines {
+		withStdin(t, answer)
 		if err := cmdConvert([]string{"--send", in}); err != nil || !exists(out) || exists(upo) {
 			t.Errorf("answer %q: err %v, written %v, sent %v", answer, err, exists(out), exists(upo))
 		}
 	}
 
-	stdin = strings.NewReader("Y\n")
+	withStdin(t, "Y\n")
 	if err := cmdConvert([]string{"--send", in}); err != nil || !exists(upo) {
 		t.Fatalf("answer Y: err %v, sent %v", err, exists(upo))
 	}
 
 	// the sent file must stay as KSeF has it: no second convert over it
 	before, _ := os.ReadFile(out)
-	for _, args := range [][]string{{"--send", in}, {in, out}} {
-		stdin = strings.NewReader("y\n")
+	again := [][]string{{"--send", in}, {in, out}}
+	for _, args := range again {
+		withStdin(t, "y\n")
 		if err := cmdConvert(args); err == nil || !strings.Contains(err.Error(), "already sent") {
 			t.Errorf("%v over a sent invoice: %v", args, err)
 		}
@@ -421,46 +86,710 @@ func TestConvertSend(t *testing.T) {
 	if after, _ := os.ReadFile(out); string(after) != string(before) {
 		t.Error("the sent invoice file was changed")
 	}
+}
 
-	// an .xml source has no default output name
-	xmlIn := filepath.Join(dir, "export.xml")
-	_ = os.WriteFile(xmlIn, []byte("<root/>"), 0o600)
-	if err := cmdConvert([]string{"--send", xmlIn}); err == nil {
-		t.Error("--send on an .xml source without OUT.xml should be refused")
+// A seller that is not the configured NIP is refused before the question, not after a yes.
+func TestConvertSendRefusesAForeignSellerBeforeAsking(t *testing.T) {
+	c, _ := fakeKSeF(t, 200, 200) // logs in as 1234567890, not as the draft's seller
+	useFake(t, c)
+
+	dir := t.TempDir()
+	in := filepath.Join(dir, "faktura.json")
+	writeFile(t, in, invoifyJSON(nil))
+	withStdin(t, "y\n")
+
+	var err error
+	stderr := capturing(t, &os.Stderr, func() {
+		capturing(t, &os.Stdout, func() { err = cmdConvert([]string{"--send", in}) })
+	})
+
+	if err == nil || !strings.Contains(err.Error(), "seller NIP") {
+		t.Errorf("err %v, want the seller NIP refused", err)
+	}
+	if strings.Contains(stderr, "[y/N]") {
+		t.Errorf("the question was asked:\n%s", stderr)
 	}
 }
 
-func TestConvertRefuses(t *testing.T) {
-	replace := func(old, new string) func(string) string {
-		return func(s string) string { return strings.Replace(s, old, new, 1) }
+// fakeNBP answers NBP's rate lookups with one table and says what the last one
+// asked.
+func fakeNBP(t *testing.T) *string {
+	t.Helper()
+
+	asked := new(string)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*asked = r.URL.Path
+
+		// a table of 27 February, or of the last day asked for when that is earlier
+		date := "2026-02-27"
+		if parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/"); len(parts) == 3 && parts[2] < date {
+			date = parts[2]
+		}
+
+		_, _ = w.Write([]byte(`{"rates":[{"no":"2/A","effectiveDate":"` + date + `","mid":4.3955}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	old := nbpBaseURL
+	nbpBaseURL = srv.URL
+	t.Cleanup(func() { nbpBaseURL = old })
+
+	return asked
+}
+
+// confFile points the program at a config file holding convert_options.
+func confFile(t *testing.T, options string) {
+	t.Helper()
+
+	conf := filepath.Join(t.TempDir(), "ksef.conf")
+	writeFile(t, conf, []byte("convert_options="+options+"\n"))
+
+	t.Setenv("KSEF_CONFIG", conf)
+}
+
+// The output path may name the input by another route. Converting over it would
+// replace the draft with XML.
+func TestConvertOverTheInput(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "in.json")
+	writeFile(t, in, invoifyJSON(nil))
+
+	link := filepath.Join(dir, "link.xml")
+	if err := os.Symlink(in, link); err != nil {
+		t.Skip("no symlinks here:", err)
 	}
 
-	noOpts := convertOpts{}
-	for name, tc := range map[string]struct {
-		edit func(string) string
-		opts convertOpts
+	hard := filepath.Join(dir, "hard.xml")
+	if err := os.Link(in, hard); err != nil {
+		t.Fatal(err)
+	}
+
+	want, _ := os.ReadFile(in)
+	cases := map[string]string{
+		"dot in the path": dir + "/./in.json",
+		"symlink":         link,
+		"hard link":       hard,
+		"parent and back": dir + "/../" + filepath.Base(dir) + "/in.json",
+	}
+
+	for name, out := range cases {
+		err := cmdConvert([]string{in, out})
+		if err == nil || !strings.Contains(err.Error(), "same file") {
+			t.Errorf("%s: err %v", name, err)
+		}
+
+		if got, _ := os.ReadFile(in); !bytes.Equal(got, want) {
+			t.Fatalf("%s: the input was overwritten", name)
+		}
+	}
+
+	// a source that is already .xml has no other default name
+	xmlIn := filepath.Join(dir, "export.xml")
+	writeFile(t, xmlIn, []byte("<root/>"))
+	err := cmdConvert([]string{"--send", xmlIn})
+	if err == nil || !strings.Contains(err.Error(), "same file") {
+		t.Errorf("--send on an .xml source: %v", err)
+	}
+}
+
+func TestConvertSendDate(t *testing.T) {
+	c, srv := fakeKSeF(t, 200, 200)
+	c.NIP, srv.NIP = sampleSellerNIP, sampleSellerNIP
+	useFake(t, c)
+	srv.Invoice = ""
+
+	dir := t.TempDir()
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+
+	future := filepath.Join(dir, "future.json")
+	writeFile(t, future, invoifyJSON(func(s string) string {
+		return strings.Replace(s, "2026-02-28T23:00:00.000Z", "2049-06-01T12:00:00.000Z", 1)
+	}))
+
+	withStdin(t, "y\n")
+	err := cmdConvert([]string{"--send", future})
+	if err == nil || !strings.Contains(err.Error(), "after today") ||
+		exists(filepath.Join(dir, "future.xml")) || exists(filepath.Join(dir, "future.upo.xml")) {
+		t.Errorf("a later date: err %v", err)
+	}
+
+	if err := cmdConvert([]string{future, filepath.Join(dir, "future.xml")}); err != nil {
+		t.Errorf("a later date without --send: %v", err)
+	}
+
+	past := filepath.Join(dir, "past.json")
+	writeFile(t, past, invoifyJSON(nil))
+
+	var out string
+	withStdin(t, "n\n")
+	out = capturing(t, &os.Stdout, func() {
+		// one stream for both, to see the order
+		stderr := os.Stderr
+		os.Stderr = os.Stdout
+		defer func() { os.Stderr = stderr }()
+
+		err = cmdConvert([]string{"--send", past})
+	})
+
+	warned := strings.Index(out, "[ WARN ] the invoice is dated 2026-03-01")
+	asked := strings.Index(out, "Send it to KSeF")
+	if err != nil || warned < 0 || asked < warned {
+		t.Errorf("err %v, warning at %d, question at %d:\n%s", err, warned, asked, out)
+	}
+}
+
+func TestConvertRateOptions(t *testing.T) {
+	asked := fakeNBP(t)
+	dir := t.TempDir()
+	in := filepath.Join(dir, "in.json")
+	writeFile(t, in, euroJSON(false))
+
+	cases := map[string]struct {
+		options string
+		args    []string
+		want    string // in the file, empty for an error
+		lookup  bool
 	}{
-		"tax": {
-			replace(`"taxDetails": {"amount": 0}`, `"taxDetails": {"amount": 9}`), noOpts},
-		"total mismatch":  {replace(`"totalAmount": 250`, `"totalAmount": 300`), convertOpts{}},
-		"no seller NIP":   {replace(`"123-456-32-18"`, `""`), convertOpts{}},
-		"rate for PLN":    {nil, convertOpts{Rate: "4.2"}},
-		"bad sale date":   {nil, convertOpts{SaleDate: "27.02.2026"}},
-		"rate and lookup": {replace(`"PLN"`, `"EUR"`), convertOpts{Rate: "4.2", RateDate: "2026-02-27"}},
-		"bad rate":        {replace(`"PLN"`, `"EUR"`), convertOpts{Rate: "abc"}},
-		"bad payment":     {nil, convertOpts{Payment: "barter"}},
-		"NaN quantity":    {replace(`"quantity": "2"`, `"quantity": "NaN"`), convertOpts{}},
-		"infinite price":  {replace(`"unitPrice": 49`, `"unitPrice": "Inf"`), convertOpts{}},
-		"NaN total":       {replace(`"totalAmount": 250`, `"totalAmount": "NaN"`), convertOpts{}},
-		"hex quantity":    {replace(`"quantity": "2"`, `"quantity": "0x1p1"`), convertOpts{}},
-		"foreign id as NIP": {
-			replace(`"value": "9999999999"`, `"value": "SK2020123456"`), convertOpts{}},
-		"NIP typo":     {replace(`"value": "9999999999"`, `"value": "9999999998"`), convertOpts{}},
-		"odd currency": {replace(`"PLN"`, `"eur/../x"`), convertOpts{}},
-		"blank number": {replace(`"FV/1"`, `"   "`), convertOpts{}},
-	} {
-		if _, err := convertInvoify(invoifyJSON(tc.edit), tc.opts, testNow); err == nil {
+		"rate in the file, date on the line": {
+			"--rate 4.2", []string{"--rate-date", "2026-02-27"}, "<KursWaluty>4.3955<", true},
+		"date in the file, rate on the line": {
+			"--rate-date 2026-02-27", []string{"--rate", "4.5"}, "<KursWaluty>4.5<", false},
+		"the same one, other value": {"--rate 4.2", []string{"--rate", "4.5"}, "<KursWaluty>4.5<", false},
+		"only the file":             {"--rate 4.2", nil, "<KursWaluty>4.2<", false},
+		"both in the file":          {"--rate 4.2 --rate-date 2026-02-27", nil, "", false},
+		"both on the line": {
+			"", []string{"--rate", "4.2", "--rate-date", "2026-02-27"}, "", false},
+		"both on the line over both": {
+			"--rate 4.2 --rate-date 2026-02-27", []string{"--rate", "4.2", "--rate-date", "2026-02-27"},
+			"", false},
+		"a stray word in the file": {"4.2", nil, "", false},
+	}
+
+	for name, tc := range cases {
+		confFile(t, tc.options)
+
+		*asked = ""
+		out := filepath.Join(dir, "out.xml")
+		_ = os.Remove(out)
+
+		err := cmdConvert(append(tc.args, in, out))
+		got, _ := os.ReadFile(out)
+
+		switch {
+		case tc.want == "" && err == nil:
 			t.Errorf("%s: should be refused", name)
+		case tc.want != "" && (err != nil || !strings.Contains(string(got), tc.want)):
+			t.Errorf("%s: err %v, wanted %s in\n%s", name, err, tc.want, got)
+		case (*asked != "") != tc.lookup && tc.want != "":
+			t.Errorf("%s: NBP asked %q, want a lookup: %v", name, *asked, tc.lookup)
 		}
 	}
 }
+
+func TestConvertRateDayWarning(t *testing.T) {
+	fakeNBP(t)
+	dir := t.TempDir()
+	eur, pln := filepath.Join(dir, "eur.json"), filepath.Join(dir, "pln.json")
+	writeFile(t, eur, euroJSON(false))
+	writeFile(t, pln, invoifyJSON(nil))
+
+	cases := map[string]struct {
+		args []string
+		warn bool
+	}{
+		"euros, nothing chosen": {[]string{eur}, true},
+		"euros, sale date":      {[]string{"--sale-date", "2026-02-27", eur}, false},
+		"euros, rate":           {[]string{"--rate", "4.2", eur}, false},
+		"euros, rate date":      {[]string{"--rate-date", "2026-02-27", eur}, false},
+		"zloty":                 {[]string{pln}, false},
+	}
+
+	for name, tc := range cases {
+		confFile(t, "")
+
+		var err error
+		stderr := capturing(t, &os.Stderr, func() {
+			capturing(t, &os.Stdout, func() { err = cmdConvert(tc.args) })
+		})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+
+		if got := strings.Contains(stderr, "[ WARN ] no --sale-date: the rate is NBP's table up to 2026-02-27, "+
+			"the working day before the invoice date"); got != tc.warn {
+			t.Errorf("%s: stderr %q", name, stderr)
+		}
+	}
+}
+
+func TestCmdConvertEUService(t *testing.T) {
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "out.xml")
+	writeFile(t, in, euroJSON(true))
+	confFile(t, "--eu-service --rate 4.2 --sale-date 2026-02-27")
+
+	var err error
+	stdout := capturing(t, &os.Stdout, func() { err = cmdConvert([]string{in, out}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "  VAT:     np II, outside Polish VAT (art. 100 ust. 1 pkt 4), reverse charge\n"
+	if !strings.Contains(stdout, want) {
+		t.Errorf("summary lacks the VAT line:\n%s", stdout)
+	}
+
+	got, _ := os.ReadFile(out)
+	if !strings.Contains(string(got), "<P_13_9>250.00</P_13_9>") {
+		t.Errorf("convert_options did not reach the invoice:\n%s", got)
+	}
+
+	confFile(t, "--rate 4.2 --sale-date 2026-02-27")
+	_ = os.Remove(out)
+
+	stdout = capturing(t, &os.Stdout, func() { err = cmdConvert([]string{in, out}) })
+	if err != nil || strings.Contains(stdout, "VAT:     np II") {
+		t.Errorf("err %v, summary:\n%s", err, stdout)
+	}
+}
+
+// clockAt makes the commands see at as the current time until the test ends.
+func clockAt(t *testing.T, at time.Time) {
+	t.Helper()
+
+	timeNow = func() time.Time { return at }
+	t.Cleanup(func() { timeNow = time.Now })
+}
+
+func TestConvertPaidOptions(t *testing.T) {
+	clockAt(t, testNow) // 2 March in Poland
+	dir := t.TempDir()
+	in := filepath.Join(dir, "in.json")
+	writeFile(t, in, invoifyJSON(nil))
+
+	cases := map[string]struct {
+		options string
+		args    []string
+		want    string
+	}{
+		"date in the file, --paid on the line": {
+			"--paid-date 2026-02-27", []string{"--paid"}, "<DataZaplaty>2026-03-02<"},
+		"--paid in the file, date on the line": {
+			"--paid", []string{"--paid-date", "2026-02-27"}, "<DataZaplaty>2026-02-27<"},
+		"only the date in the file": {"--paid-date 2026-02-27", nil, "<DataZaplaty>2026-02-27<"},
+		"only --paid in the file":   {"--paid", nil, "<DataZaplaty>2026-03-02<"},
+		"both in the file":          {"--paid --paid-date 2026-02-27", nil, "<DataZaplaty>2026-02-27<"},
+	}
+
+	for name, tc := range cases {
+		confFile(t, tc.options)
+
+		out := filepath.Join(dir, "out.xml")
+		_ = os.Remove(out)
+
+		err := cmdConvert(append(tc.args, in, out))
+		got, _ := os.ReadFile(out)
+		if err != nil || !strings.Contains(string(got), tc.want) {
+			t.Errorf("%s: err %v, wanted %s in\n%s", name, err, tc.want, got)
+		}
+	}
+}
+
+// Every run renders the time it ran at, so a rewrite would change the bytes that
+// KSeF may already hold.
+func TestConvertKeepsPreparedFile(t *testing.T) {
+	confFile(t, "")
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "out.xml")
+	writeFile(t, in, invoifyJSON(nil))
+
+	run := func(at time.Time) string {
+		clockAt(t, at)
+
+		var err error
+		stdout := capturing(t, &os.Stdout, func() { err = cmdConvert([]string{in, out}) })
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return stdout
+	}
+
+	run(testNow)
+	first, _ := os.ReadFile(out)
+
+	stdout := run(testNow.Add(3 * time.Hour))
+	if again, _ := os.ReadFile(out); !bytes.Equal(again, first) {
+		t.Errorf("the prepared file was rewritten:\n%s\n%s", first, again)
+	}
+	if !strings.Contains(stdout, "[ INFO ] "+out+" is kept") || strings.Contains(stdout, "wrote") ||
+		!strings.Contains(stdout, "invoice: FV/1") {
+		t.Errorf("stdout %q", stdout)
+	}
+
+	// another amount is another invoice
+	writeFile(t, in, invoifyJSON(func(s string) string {
+		s = strings.Replace(s, `"100.50"`, `"101.00"`, 1)
+		return strings.Replace(s, `"totalAmount": 250`, `"totalAmount": 251`, 1)
+	}))
+
+	withStdin(t, "y\n")
+
+	stdout = run(testNow.Add(6 * time.Hour))
+	if changed, _ := os.ReadFile(out); !strings.Contains(string(changed), "<P_15>251.00</P_15>") ||
+		!strings.Contains(stdout, "wrote "+out) {
+		t.Errorf("a changed draft should replace the file: %q\n%s", stdout, changed)
+	}
+}
+
+func TestConvertSendAgainAfterUncertainSend(t *testing.T) {
+	c, srv := fakeKSeF(t, 200, 200)
+	c.NIP, srv.NIP = sampleSellerNIP, sampleSellerNIP
+	useFake(t, c)
+	srv.Invoice = "" // whatever convert wrote
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "faktura.json"), filepath.Join(dir, "faktura.xml")
+	writeFile(t, in, invoifyJSON(nil))
+
+	// accepted, but the receipt cannot be fetched
+	srv.UPOFails = true
+	clockAt(t, testNow)
+
+	var err error
+	withStdin(t, "y\n")
+	capturing(t, &os.Stdout, func() { err = cmdConvert([]string{"--send", in}) })
+	if err == nil || !strings.Contains(err.Error(), "receipt is missing") {
+		t.Fatalf("the first run should end uncertain, got %v", err)
+	}
+
+	sent, _ := os.ReadFile(out)
+
+	// KSeF now holds the invoice, and answers a second send with "duplicate"
+	srv.UPOFails = false
+	clockAt(t, testNow.Add(2*time.Hour))
+
+	withStdin(t, "y\n")
+	capturing(t, &os.Stdout, func() { err = cmdConvert([]string{"--send", in}) })
+	if err != nil {
+		t.Fatalf("the second run: %v", err)
+	}
+
+	if again, _ := os.ReadFile(out); !bytes.Equal(again, sent) {
+		t.Error("the file that was sent was rewritten")
+	}
+
+	upo, _ := os.ReadFile(upoPathOf(out))
+	if !strings.Contains(string(upo), api.SHA256B64(sent)) {
+		t.Errorf("the receipt of the sent file was not saved: %q", upo)
+	}
+}
+
+// The command, not the lookup, says which table a rate came from, and only for
+// a rate it looked up.
+func TestConvertPrintsTheRateTable(t *testing.T) {
+	fakeNBP(t)
+	dir := t.TempDir()
+	in := filepath.Join(dir, "in.json")
+	writeFile(t, in, euroJSON(false))
+
+	const line = "[ INFO ] NBP EUR rate 4.3955 (table 2/A, 2026-02-27)\n"
+
+	cases := map[string]struct {
+		args []string
+		want int
+	}{
+		"looked up":  {[]string{in}, 1},
+		"rate typed": {[]string{"--rate", "4.2", in}, 0},
+	}
+
+	for name, tc := range cases {
+		confFile(t, "")
+
+		var err error
+		stderr := capturing(t, &os.Stderr, func() {
+			capturing(t, &os.Stdout, func() { err = cmdConvert(tc.args) })
+		})
+
+		if err != nil || strings.Count(stderr, line) != tc.want {
+			t.Errorf("%s: err %v, want the line %d times in %q", name, err, tc.want, stderr)
+		}
+	}
+}
+
+// writeFile writes a file the test needs, and fails the test when it cannot.
+func writeFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// listing returns the names in dir, to see that a command left nothing else.
+func listing(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+
+	return names
+}
+
+// An OUT.xml that differs may hold the bytes KSeF holds after an uncertain
+// send, so only a yes replaces it.
+func TestConvertReplacesADifferingFileOnlyOnYes(t *testing.T) {
+	confFile(t, "")
+
+	cases := map[string]struct {
+		args      []string
+		typed     string
+		replaced  bool
+		wantError string
+		usage     bool
+	}{
+		"yes at the question":   {nil, "y\n", true, "", false},
+		"--yes":                 {[]string{"--yes"}, "", true, "", false},
+		"-y":                    {[]string{"-y"}, "", true, "", false},
+		"no at the question":    {nil, "n\n", false, "left as it was; nothing converted or sent", false},
+		"an empty answer":       {nil, "\n", false, "left as it was; nothing converted or sent", false},
+		"no terminal to ask on": {nil, "", false, "no terminal to ask on - run convert on a terminal or pass --yes", true},
+	}
+
+	for name, tc := range cases {
+		dir := t.TempDir()
+		in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "out.xml")
+		writeFile(t, in, invoifyJSON(nil))
+		writeFile(t, out, []byte("<Faktura>KSeF holds this</Faktura>"))
+
+		if err := os.Chmod(out, 0o640); err != nil {
+			t.Fatal(err)
+		}
+
+		withStdin(t, tc.typed)
+
+		var err error
+		stderr := capturing(t, &os.Stderr, func() {
+			capturing(t, &os.Stdout, func() { err = cmdConvert(append(tc.args, in, out)) })
+		})
+
+		got, _ := os.ReadFile(out)
+		if replaced := !strings.Contains(string(got), "KSeF holds this"); replaced != tc.replaced {
+			t.Errorf("%s: replaced %v, want %v; file %q", name, replaced, tc.replaced, got)
+		}
+
+		var usage *usageError
+		switch {
+		case tc.wantError == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)):
+			t.Errorf("%s: err %v, want %q", name, err, tc.wantError)
+		case errors.As(err, &usage) != tc.usage:
+			t.Errorf("%s: usage error %v, want %v (%v)", name, !tc.usage, tc.usage, err)
+		}
+
+		if tc.typed != "" && !strings.Contains(stderr, out+" exists and differs from this conversion; "+
+			"if it was sent, keep it (ksef status). Replace it? [y/N] ") {
+			t.Errorf("%s: the question was not asked:\n%s", name, stderr)
+		}
+
+		if st, _ := os.Stat(out); st.Mode().Perm() != 0o640 {
+			t.Errorf("%s: mode %v, want 640", name, st.Mode().Perm())
+		}
+
+		if names := listing(t, dir); len(names) != 2 {
+			t.Errorf("%s: the directory holds %v", name, names)
+		}
+	}
+}
+
+// A no to the replacement must not read as a declined send: ryczalt takes
+// exit 0 without a receipt for that, and the XML it then removes is the one
+// that was never replaced.
+func TestConvertNoToReplacementSendsNothing(t *testing.T) {
+	c, srv := fakeKSeF(t, 200, 200)
+	c.NIP, srv.NIP = sampleSellerNIP, sampleSellerNIP
+	useFake(t, c)
+	srv.Invoice = ""
+	confFile(t, "")
+
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "in.xml")
+	writeFile(t, in, invoifyJSON(nil))
+	writeFile(t, out, []byte("<Faktura>old</Faktura>"))
+
+	withStdin(t, "n\n")
+
+	var err error
+	stderr := capturing(t, &os.Stderr, func() {
+		capturing(t, &os.Stdout, func() { err = cmdConvert([]string{"--send", in}) })
+	})
+
+	if err == nil || strings.Contains(stderr, "Send it to KSeF") {
+		t.Errorf("err %v, stderr:\n%s", err, stderr)
+	}
+
+	if _, sent := receiptOf(out); sent {
+		t.Error("a receipt was written")
+	}
+}
+
+func TestConvertWritesANewFileWithoutAsking(t *testing.T) {
+	confFile(t, "")
+
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "out.xml")
+	writeFile(t, in, invoifyJSON(nil))
+	withStdin(t, "")
+
+	var err error
+	stderr := capturing(t, &os.Stderr, func() {
+		capturing(t, &os.Stdout, func() { err = cmdConvert([]string{in, out}) })
+	})
+	if err != nil || strings.Contains(stderr, "[y/N]") {
+		t.Fatalf("err %v, stderr:\n%s", err, stderr)
+	}
+
+	st, statErr := os.Stat(out)
+	if statErr != nil || st.Mode().Perm()&0o600 != 0o600 || st.Mode().Perm()&^0o644 != 0 {
+		t.Errorf("stat %v, %v", st, statErr)
+	}
+
+	if names := listing(t, dir); len(names) != 2 {
+		t.Errorf("the directory holds %v", names)
+	}
+}
+
+func TestConvertRefusesAnOutputWithAReceipt(t *testing.T) {
+	confFile(t, "")
+
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "out.xml")
+	writeFile(t, in, invoifyJSON(nil))
+	writeFile(t, out, []byte("<Faktura/>"))
+	writeFile(t, upoPathOf(out), []byte("<UPO/>"))
+	withStdin(t, "y\n")
+
+	err := cmdConvert([]string{"--yes", in, out})
+	if err == nil || !strings.Contains(err.Error(), "already sent") {
+		t.Errorf("err %v", err)
+	}
+
+	if got, _ := os.ReadFile(out); string(got) != "<Faktura/>" {
+		t.Errorf("the sent file now holds %q", got)
+	}
+}
+
+func TestCheckOutputFile(t *testing.T) {
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "out.xml")
+	sent := filepath.Join(dir, "sent.xml")
+	writeFile(t, in, []byte("{}"))
+	writeFile(t, upoPathOf(sent), []byte("<UPO/>"))
+
+	cases := map[string]struct {
+		invoice, out string
+		want         string
+	}{
+		"a new file":           {in, out, ""},
+		"the invoice itself":   {in, in, "same file"},
+		"an invoice with UPO":  {in, sent, "was already sent (" + upoPathOf(sent) + " exists)"},
+		"both names are fresh": {out, filepath.Join(dir, "other.xml"), ""},
+	}
+
+	for name, tc := range cases {
+		err := checkOutputFile(tc.invoice, tc.out)
+
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%s: err %v, want %q", name, err, tc.want)
+		}
+	}
+}
+
+func TestCheckConvertFiles(t *testing.T) {
+	cases := map[string]struct {
+		files []string
+		send  bool
+		want  []string
+		err   string
+	}{
+		"one file":                {[]string{"a.json"}, false, []string{"a.json"}, ""},
+		"two files":               {[]string{"a.json", "b.xml"}, false, []string{"a.json", "b.xml"}, ""},
+		"send names the output":   {[]string{"dir/a.json"}, true, []string{"dir/a.json", "dir/a.xml"}, ""},
+		"send with two files":     {[]string{"a.json", "b.xml"}, true, []string{"a.json", "b.xml"}, ""},
+		"no file":                 {nil, false, nil, "convert needs INVOICE"},
+		"three files":             {[]string{"a", "b", "c"}, false, nil, "convert needs INVOICE"},
+		"an option after a file":  {[]string{"a.json", "--paid"}, false, nil, `got "--paid" after them`},
+		"an option as the output": {[]string{"-x"}, false, nil, "options go before the files"},
+	}
+
+	for name, tc := range cases {
+		got, err := checkConvertFiles(tc.files, tc.send)
+
+		switch {
+		case tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)):
+			t.Errorf("%s: err %v, want %q", name, err, tc.err)
+		case tc.err == "" && (err != nil || !slices.Equal(got, tc.want)):
+			t.Errorf("%s: got %q, %v, want %q", name, got, err, tc.want)
+		}
+	}
+}
+
+func TestConvertCommandLineClearsAConfiguredPaid(t *testing.T) {
+	clockAt(t, testNow)
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "out.xml")
+	writeFile(t, in, invoifyJSON(nil))
+
+	cases := map[string]struct {
+		args     []string
+		wantPaid bool
+	}{
+		"nothing on the line": {nil, true},
+		"--paid=false":        {[]string{"--paid=false"}, false},
+	}
+
+	for name, tc := range cases {
+		confFile(t, "--paid")
+		_ = os.Remove(out)
+
+		var err error
+		capturing(t, &os.Stderr, func() {
+			capturing(t, &os.Stdout, func() { err = cmdConvert(append(tc.args, in, out)) })
+		})
+
+		got, _ := os.ReadFile(out)
+		if err != nil || strings.Contains(string(got), "<DataZaplaty>") != tc.wantPaid {
+			t.Errorf("%s: err %v, paid mark wanted %v in\n%s", name, err, tc.wantPaid, got)
+		}
+	}
+}
+
+func TestConvertRefusesSendInConvertOptions(t *testing.T) {
+	confFile(t, "--send")
+
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in.json"), filepath.Join(dir, "out.xml")
+	writeFile(t, in, invoifyJSON(nil))
+
+	err := cmdConvert([]string{in, out})
+	if err == nil || !strings.Contains(err.Error(), "convert_options: --send is for one run") {
+		t.Errorf("err %v", err)
+	}
+
+	if names := listing(t, dir); len(names) != 1 {
+		t.Errorf("the directory holds %v", names)
+	}
+}
+
+// sampleSellerNIP is the seller of invoifyJSON, whom send logs in as.
+const sampleSellerNIP = "1234563218"

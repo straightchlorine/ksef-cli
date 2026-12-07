@@ -1,59 +1,15 @@
 package main
 
 import (
-	"bytes"
-	"io"
+	"encoding/json"
+	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"codeberg.org/piotrkrzysztof/ksef-cli/internal/api"
 )
-
-func TestListInvoices(t *testing.T) {
-	cfg := fakeKSeF(t, 200, 200)
-	now := time.Date(2025, 8, 15, 0, 0, 0, 0, time.UTC)
-	from, to, err := parsePeriod("2025", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := listInvoices(cfg, false, from, to, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// three quarters have begun by August: two pages in the first, one in each other
-	if fakeQueries.Load() != 4 {
-		t.Errorf("%d queries for a year, want 4", fakeQueries.Load())
-	}
-
-	// both pages of the first quarter, in order
-	if len(got) != 2 || got[0].KsefNumber != "KSEF-NUMBER-0" || got[1].KsefNumber != "KSEF-NUMBER-1" ||
-		got[1].GrossAmount.String() != "100.5" || got[1].Buyer.Name != "Buyer" ||
-		got[1].InvoicingMode != "Offline" {
-		t.Errorf("got %+v", got)
-	}
-}
-
-// A month is one query range, and --received asks for the buyer's side.
-func TestListReceivedMonth(t *testing.T) {
-	cfg := fakeKSeF(t, 200, 200)
-	now := time.Date(2025, 8, 15, 0, 0, 0, 0, time.UTC)
-	from, to, err := parsePeriod("2025-01", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := listInvoices(cfg, true, from, to, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fakeQueries.Load() != 2 || len(got) != 2 || got[0].InvoiceNumber != "IN/0" ||
-		got[0].Seller.Name != "Seller" {
-		t.Errorf("%d queries, got %+v", fakeQueries.Load(), got)
-	}
-}
 
 func TestParsePeriod(t *testing.T) {
 	now := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
@@ -77,76 +33,122 @@ func TestParsePeriod(t *testing.T) {
 	}
 }
 
-// useFake points the commands' own config loading at the fake server.
-func useFake(t *testing.T, cfg *Config) {
-	t.Helper()
-	conf := writeInvoice(t, "env=fake\nnip="+cfg.NIP+"\ncache_dir="+cfg.CacheDir+"\n")
-	t.Setenv("KSEF_CONFIG", conf)
-	t.Setenv("KSEF_TOKEN", cfg.Token)
-}
-
-func TestStatus(t *testing.T) {
-	useFake(t, fakeKSeF(t, 200, 200))
-	upo := filepath.Join(t.TempDir(), "faktura.upo.xml")
-	if err := cmdStatus([]string{"20260301-SO-0000000001-0000000001-AA", upo}); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := os.ReadFile(upo); string(got) != "<upo/>" {
-		t.Errorf("UPO %q", got)
+func TestPrintList(t *testing.T) {
+	inv := func(date, number, gross, buyer, mode string) api.InvoiceMeta {
+		m := api.InvoiceMeta{IssueDate: date, InvoiceNumber: number, Currency: "EUR",
+			GrossAmount: json.Number(gross), InvoicingMode: mode, KsefNumber: "K-" + number}
+		m.Buyer.Name = buyer
+		return m
 	}
 
-	if err := cmdStatus([]string{"20260301-SO-0000000001-0000000001-AA", upo}); err == nil {
-		t.Error("an existing UPO file must not be overwritten")
-	}
-	if err := cmdStatus([]string{"20260301-SO-0000000001-0000000001-AA"}); err != nil {
-		t.Errorf("without UPO_FILE: %v", err)
-	}
+	got := captured(t, func(w *os.File) {
+		printList(w, []api.InvoiceMeta{
+			inv("2026-04-02", "FV/1", "3333", "Müller GmbH", "Online"),
+			inv("2026-11-01", "FV/10", "120.5",
+				"A very long buyer name that runs past the limit", "Offline"),
+		}, false)
+	})
 
-	fakeSessionEmpty = true
-	err := cmdStatus([]string{"20260301-SO-0000000001-0000000001-AA"})
-	if err == nil || !strings.Contains(err.Error(), "no invoice") {
-		t.Errorf("an empty session should say so, got %v", err)
+	want := "" +
+		"DATE        NUMBER        GROSS  BUYER                             MODE     KSEF NUMBER\n" +
+		"2026-04-02  FV/1    3333.00 EUR  Müller GmbH                       Online   K-FV/1\n" +
+		"2026-11-01  FV/10    120.50 EUR  A very long buyer name that r...  Offline  K-FV/10\n"
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }
 
-// An invoice that is not accepted is an error, and leaves no UPO behind.
-func TestStatusNotAccepted(t *testing.T) {
-	for code, want := range map[int]string{150: "still processing", 440: "rejected"} {
-		useFake(t, fakeKSeF(t, 200, code))
-		upo := filepath.Join(t.TempDir(), "faktura.upo.xml")
-		err := cmdStatus([]string{"20260301-SO-0000000001-0000000001-AA", upo})
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("status %d: want %q, got %v", code, want, err)
-		}
+func TestParseListArgs(t *testing.T) {
+	cases := map[string]struct {
+		args     []string
+		received bool
+		when     string
+	}{
+		"none":            {nil, false, ""},
+		"year":            {[]string{"2025"}, false, "2025"},
+		"received month":  {[]string{"--received", "2025-03"}, true, "2025-03"},
+		"month, received": {[]string{"2025-03", "--received"}, true, "2025-03"},
+	}
 
-		if _, statErr := os.Stat(upo); statErr == nil {
-			t.Errorf("status %d: a UPO file was written", code)
+	for name, tc := range cases {
+		received, when, err := parseListArgs(tc.args)
+		if err != nil || received != tc.received || when != tc.when {
+			t.Errorf("%s: got %v, %q, %v", name, received, when, err)
 		}
 	}
+
+	bad := map[string][]string{
+		"unknown flag": {"--all"}, "two periods": {"2025", "2026"}, "short flag": {"-r"},
+	}
+
+	for name, args := range bad {
+		var usage *usageError
+		if _, _, err := parseListArgs(args); !errors.As(err, &usage) ||
+			!strings.Contains(err.Error(), "(usage: ksef list ") {
+			t.Errorf("%s: got %v, want a usage error with the synopsis", name, err)
+		}
+	}
 }
 
-func TestPull(t *testing.T) {
-	cfg := fakeKSeF(t, 200, 200)
-	conf := writeInvoice(t, "env=fake\nnip="+cfg.NIP+"\ncache_dir="+cfg.CacheDir+"\n")
-	t.Setenv("KSEF_CONFIG", conf)
-	t.Setenv("KSEF_TOKEN", cfg.Token)
+// A year is asked for in quarters, and a quarter's answer can run over more
+// than one page: the list holds the invoices of every page.
+func TestCmdListPages(t *testing.T) {
+	c, srv := fakeKSeF(t, 200, 200)
+	useFake(t, c)
 
-	out := conf + ".pulled"
-	if err := cmdPull([]string{"1234563218-20260301-0123456789AB-CD", out}); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := os.ReadFile(out); string(got) != sampleInvoice {
-		t.Errorf("pulled %q", got)
+	cases := map[string]struct {
+		args []string
+		want []string
+	}{
+		// the fake gives two pages for a range that starts in January
+		"issued":   {[]string{"2025"}, []string{"issued by 1234567890 in 2025", ": 2\n", "FV/0", "FV/1"}},
+		"received": {[]string{"--received", "2025-01"}, []string{"received by", "in 2025-01", ": 2\n", "IN/0", "IN/1"}},
+		"none":     {[]string{"2025-05"}, []string{"in 2025-05", ": 0\n"}},
 	}
 
-	// no OUT_FILE: the invoice goes to stdout
-	r, w, _ := os.Pipe()
-	stdout := os.Stdout
-	os.Stdout = w
-	err := cmdPull([]string{"1234563218-20260301-0123456789AB-CD"})
-	os.Stdout = stdout
-	_ = w.Close() // the reader sees EOF either way
-	if got, _ := io.ReadAll(r); err != nil || !bytes.Equal(got, []byte(sampleInvoice)) {
-		t.Errorf("stdout %q, err %v", got, err)
+	for name, tc := range cases {
+		var err error
+		out := capturing(t, &os.Stdout, func() { err = cmdList(tc.args) })
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+
+		for _, want := range tc.want {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s: missing %q in\n%s", name, want, out)
+			}
+		}
+	}
+
+	if srv.Queries.Load() == 0 {
+		t.Error("the fake was never asked")
+	}
+
+	refused := map[string][]string{
+		"unknown flag": {"--all"}, "two periods": {"2025", "2026"},
+		"not a period": {"last"}, "too early": {"1999"},
+	}
+
+	for name, args := range refused {
+		if err := cmdList(args); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+// The hint names a KSeF number that came over the network, so only one of the right
+// shape gets into it, and nothing in it can steer the terminal.
+func TestPullHint(t *testing.T) {
+	const number = "5265877635-20260301-0100A0B1C2D3-E4"
+
+	if got, want := pullHint(number), "Fetch one with: ksef pull "+number+" [FILE.xml]"; got != want {
+		t.Errorf("pullHint = %q, want %q", got, want)
+	}
+
+	for _, bad := range []string{"", "K-1", number + "\x1b]0;pwned\x07", "\x1b" + number, number + "\n"} {
+		if got := pullHint(bad); got != "" {
+			t.Errorf("pullHint(%q) = %q, want no hint", bad, got)
+		}
 	}
 }

@@ -7,3 +7,4 @@ ksef.conf
 /site/
 .cache/
 __pycache__/
+/cmd/ksef/ksef

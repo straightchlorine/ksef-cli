@@ -21,6 +21,30 @@ func Printable(s string) string {
 	}, s)
 }
 
+// PrintableLines is Printable for text of many lines, such as an XML document that
+// came from someone else, written to a terminal. New lines stay and a tab becomes two
+// spaces, so the layout holds. Every other control character, DEL, the C1
+// characters and the invisible and bidirectional formatting characters are dropped,
+// a carriage return and an escape among them. Invalid UTF-8 becomes U+FFFD.
+func PrintableLines(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+
+	for _, r := range s {
+		switch {
+		case r == '\n':
+			b.WriteRune(r)
+		case r == '\t':
+			b.WriteString("  ")
+		case r < ' ' || r >= 0x7f && r <= 0x9f || hidden(r):
+		default:
+			b.WriteRune(r)
+		}
+	}
+
+	return b.String()
+}
+
 // hidden says whether r is a character that draws nothing but can reorder or
 // disguise the text around it: zero-width and direction marks, embeddings,
 // isolates, invisible operators and the byte order mark.

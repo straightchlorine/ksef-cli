@@ -68,6 +68,10 @@ type Faults struct {
 type Server struct {
 	URL string // the base URL of the API, to hand to the client under test
 
+	// the NIP a token login must name; a test that sends the invoice of
+	// another seller sets it
+	NIP string
+
 	Faults
 
 	// the key ids KSeF accepts for the token and for the session's symmetric key
@@ -242,6 +246,7 @@ func New(t *testing.T, authCode, invoiceCode int, sample string) *Server {
 	t.Helper()
 
 	s := &Server{
+		NIP:                "1234567890",
 		TokenKeyID:         KeyID(),
 		SessionKeyID:       KeyID(),
 		Invoice:            sample,

@@ -72,6 +72,28 @@ func ReceiptCovers(upo []byte, number, hash string) (bool, error) {
 	return receiptHolds(upo, hash, func(d receiptDocument) bool { return d.KsefNumber == number })
 }
 
+// ReceiptNames is nil when the body is a receipt with a document of this KSeF
+// number, whatever its hash. It is the check for a receipt that has no invoice
+// file to compare with. number must not be empty.
+func ReceiptNames(upo []byte, number string) error {
+	if number == "" {
+		return errors.New("the KSeF number to look for in the receipt is empty")
+	}
+
+	documents, err := readReceipt(upo)
+	if err != nil {
+		return err
+	}
+
+	for _, d := range documents {
+		if d.KsefNumber == number {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("the receipt names no document with the KSeF number %s", number)
+}
+
 // ReceiptCoversHash says whether one document of the receipt has this hash,
 // whatever its KSeF number. hash must not be empty.
 func ReceiptCoversHash(upo []byte, hash string) (bool, error) {

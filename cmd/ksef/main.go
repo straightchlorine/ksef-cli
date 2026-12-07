@@ -1,121 +1,161 @@
-// ksef - submit invoices to KSeF e-invoicing system (API 2.0).
-//
-// Takes a ready FA(3) XML as input.
+// ksef converts an Invoify export to FA(3) XML and sends FA(3) invoices to KSeF,
+// the Polish national e-invoice system (API 2.0).
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
+	"time"
+
+	"codeberg.org/piotrkrzysztof/ksef-cli/internal/api"
 )
 
-// Overridden at release via -ldflags "-X main.version=...".
-var version = "dev"
+// command is a subcommand of ksef: the name it is called by and the function that runs
+// it with the arguments after the name.
+type command struct {
+	name string
+	run  func(args []string) error
+}
 
-const usage = `Usage: ksef init [test|demo|prod]
-       ksef selfcheck
-       ksef convert [OPTIONS] INVOICE [OUT.xml]
-       ksef send FILE.xml
-       ksef status SESSION [UPO_FILE]
-       ksef list [--received] [YEAR|YYYY-MM]
-       ksef pull KSEF_NUMBER [OUT_FILE]
-       ksef version
-       ksef -h
+// commands are the subcommands main dispatches to, in the order of the usage text; help
+// is handled apart, as it reads this list.
+var commands = []command{
+	{"init", cmdInit},
+	{"selfcheck", cmdSelfcheck},
+	{"config", cmdConfig},
+	{"convert", cmdConvert},
+	{"send", cmdSend},
+	{"status", cmdStatus},
+	{"list", cmdList},
+	{"pull", cmdPull},
+	{"version", cmdVersion},
+}
 
-Subcommands:
-  init        Write a starter config, never overwriting an existing one.
-              Environment defaults to test; nip is filled in from
-              $KSEF_TOKEN when the token carries it.
-  selfcheck   Checks the setup: AES/RSA crypto round-trip, KSeF's live
-              published public key and, when a token is configured, a login.
-  convert     Turn an Invoify JSON or XML export into an FA(3) XML, to stdout
-              or OUT.xml. The invoice is VAT-exempt (art. 113) unless Invoify
-              has a percentage tax of 23, 8 or 5: then its prices are net and
-              VAT is added on top (PLN only). Read from the invoice:
-              the seller's NIP (custom field NIP), the buyer's id (custom
-              field NIP, VAT or NrID), the buyer's country and a SWIFT code
-              (sender's custom field SWIFT). Item descriptions, payment terms,
-              the order number and any other custom field are carried over. A
-              non-PLN invoice gets NBP's rate from the last working day before
-              the invoice date. Options, all before the files:
-                --sale-date DATE      sale date (P_6), when it differs from the
-                                      invoice date; prev-month-end for the last
-                                      day of the month before it
-                --paid                mark as paid today
-                --paid-date DATE      mark as paid on DATE
-                --due-date DATE       payment due date, instead of the invoice's
-                --place TEXT          place of issue
-                --send                after converting, ask and then send
-                                      (OUT.xml defaults to INVOICE's name)
-                --payment FORM        cash, card, transfer, mobile, cheque,
-                                      credit or voucher (default: transfer
-                                      when the invoice has a bank account)
-                --rate N              exchange rate, instead of NBP's
-                --rate-date DATE      NBP's rate for that day or the last before
-                                      (default: the last working day before the
-                                      sale date, or before the invoice date when
-                                      the invoice comes first)
-                --buyer-country XX    when the country is not recognised
-                --buyer-id TEXT       buyer's foreign tax or register number
-                --unit TEXT           unit of measure for every line
-                                      (default: m-c, a month; "" for none)
-                --exemption TEXT      legal basis (default: art. 113 ust. 1)
-  send        Send a ready FA XML invoice and wait until KSeF accepts it.
-              Saves the UPO receipt next to it as FILE.upo.xml and prints the
-              KSeF number, the session and a public verification link.
-  status      Show what became of an invoice when send ended before KSeF
-              gave its verdict; send prints the SESSION to use. With UPO_FILE
-              it saves the receipt of an accepted invoice.
-  list        List the invoices KSeF holds with you as the seller, issued in
-              a year or a month (default: this year), with the mode KSeF
-              recorded: Offline when an invoice arrived after the day it is
-              dated. --received lists the ones issued to you instead.
-  pull        Fetch an invoice as KSeF stored it, to stdout or OUT_FILE.
-  version     Print version.
+func main() { os.Exit(execute(os.Args[1:])) }
 
-Config (key=value; $KSEF_CONFIG if set, else $XDG_CONFIG_HOME/ksef.conf,
-default ~/.config/ksef.conf - same paths on every OS):
-  env         test | demo | prod (default: test)
-  nip         your NIP (tax id) - the context you log in as; when unset,
-              send uses the invoice's seller NIP
-  ksef_token  KSeF token; $KSEF_TOKEN overrides it - leave the config value
-              blank and export the secret instead
-  cache_dir   public-key cache (default: ~/.cache/ksef)
-  convert_options
-              options that convert always starts with
-`
+// execute runs the command args name and returns the exit code: 0 on success and for
+// help, 1 on an error, 2 on a command line that cannot work. Without arguments it prints
+// the global help, as ksef -h does.
+func execute(args []string) int {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+		printUsage(os.Stdout, usage)
 
-func main() {
-	if len(os.Args) < 2 || os.Args[1] == "-h" || os.Args[1] == "--help" {
-		printUsage(os.Stdout)
-		return
+		return 0
 	}
 
-	var err error
-	switch cmd := os.Args[1]; cmd {
-	case "init":
-		err = cmdInit(os.Args[2:])
-	case "convert":
-		err = cmdConvert(os.Args[2:])
-	case "send":
-		err = cmdSend(os.Args[2:])
-	case "status":
-		err = cmdStatus(os.Args[2:])
-	case "list":
-		err = cmdList(os.Args[2:])
-	case "pull":
-		err = cmdPull(os.Args[2:])
-	case "selfcheck":
-		err = cmdSelfcheck()
-	case "version":
-		fmt.Println(version)
-	default:
-		fmt.Fprintf(os.Stderr, "%s unknown subcommand %q - run ksef -h for the list\n",
-			paint(os.Stderr, red, "Error:"), cmd)
-		os.Exit(2)
+	run := cmdHelp
+	if args[0] != "help" {
+		i := slices.IndexFunc(commands, func(c command) bool { return c.name == args[0] })
+		if i < 0 {
+			return fail(unknownCommand(args[0]))
+		}
+
+		run = commands[i].run
 	}
 
-	if err != nil {
+	return fail(run(args[1:]))
+}
+
+// unknownCommand is the usage error for a subcommand that does not exist.
+func unknownCommand(name string) error {
+	return &usageError{fmt.Sprintf("unknown subcommand %q - run ksef -h for the list", name)}
+}
+
+// fail prints err on stderr unless it is nothing to report (help was asked for), and
+// gives the exit code for it: 2 for a usage error, else 1.
+func fail(err error) int {
+	var usage *usageError
+
+	switch {
+	case err == nil, errors.Is(err, flag.ErrHelp):
+		return 0
+	case errors.As(err, &usage):
 		fmt.Fprintln(os.Stderr, paint(os.Stderr, red, "Error:"), err)
-		os.Exit(1)
+
+		return 2
+	default:
+		fmt.Fprintln(os.Stderr, paint(os.Stderr, red, "Error:"), err)
+
+		return 1
 	}
 }
+
+// cmdVersion prints the version.
+func cmdVersion(args []string) error {
+	if err := parseNoArguments("version", args); err != nil {
+		return err
+	}
+
+	fmt.Println(version)
+
+	return nil
+}
+
+// cmdHelp prints the global help, or the help of the command it is given, as that
+// command's -h prints it.
+func cmdHelp(args []string) error {
+	flags := commandFlags("help")
+	if err := parseFlags(flags, args); err != nil {
+		return err
+	}
+
+	switch {
+	case flags.NArg() == 0:
+		printUsage(os.Stdout, usage)
+
+		return nil
+	case flags.NArg() > 1:
+		return usageErr("help", "help takes at most one command, got %q", flags.Args())
+	case flags.Arg(0) == "help":
+		printUsage(os.Stdout, helpText("help", nil))
+
+		return nil
+	}
+
+	i := slices.IndexFunc(commands, func(c command) bool { return c.name == flags.Arg(0) })
+	if i < 0 {
+		return unknownCommand(flags.Arg(0))
+	}
+
+	// every command prints its help for -h before it does anything else
+	return commands[i].run([]string{"-h"})
+}
+
+// idArg is an argument that stands for an id KSeF gave out.
+type idArg struct {
+	what   string
+	shape  *regexp.Regexp
+	form   string // an example id, with digits counting up
+	madeBy string // what produces such an id
+}
+
+var (
+	sessionArg = idArg{"session number", api.ReferencePattern, api.ReferenceForm,
+		"ksef send prints it"}
+	ksefNumberArg = idArg{"KSeF number", api.KsefNumberPattern, api.KsefNumberForm,
+		"ksef list shows yours"}
+)
+
+// check refuses an argument that cannot be the id it stands for, before any
+// request is made: typically a placeholder typed as it stands.
+func (a idArg) check(got string) error {
+	if a.shape.MatchString(got) {
+		return nil
+	}
+
+	return fmt.Errorf("%q is not a %s, which has the form %s - %s", got, a.what, a.form, a.madeBy)
+}
+
+// timeNow is the clock of the commands, which also hand it to the API client.
+// Tests replace it.
+var timeNow = time.Now
+
+// version is set at release with -ldflags "-X main.version=...".
+var version = "dev"
+
+// userAgent is what the tool calls itself in a request, to KSeF and to NBP.
+func userAgent() string { return "ksef-cli/" + version }

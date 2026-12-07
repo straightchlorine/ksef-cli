@@ -47,14 +47,29 @@ func Lookup(name string) (Environment, bool) {
 	return Environment{}, false
 }
 
-// errUnknownEnvironment says name is no environment and lists the known ones.
-func errUnknownEnvironment(name string) error {
+// EnvironmentNames returns the short names of the environments, from the
+// least to the most binding.
+func EnvironmentNames() []string {
 	var names []string
 	for _, env := range environments() {
 		names = append(names, env.name)
 	}
 
-	return fmt.Errorf("unknown KSeF environment %q; known: %s", name, strings.Join(names, ", "))
+	return names
+}
+
+// EnvironmentChoices lists the names for a message, as "test, demo or prod".
+func EnvironmentChoices() string {
+	names := EnvironmentNames()
+	last := len(names) - 1
+
+	return strings.Join(names[:last], ", ") + " or " + names[last]
+}
+
+// errUnknownEnvironment says name is no environment and lists the known ones.
+func errUnknownEnvironment(name string) error {
+	return fmt.Errorf("unknown KSeF environment %q; known: %s", name,
+		strings.Join(EnvironmentNames(), ", "))
 }
 
 // VerificationURL is the public link KSeF's own QR code carries for an invoice:

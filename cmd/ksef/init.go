@@ -6,7 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
+
+	"codeberg.org/piotrkrzysztof/ksef-cli/internal/api"
 )
 
 const confTemplate = `# ksef configuration, key=value
@@ -28,17 +29,25 @@ ksef_token=
 # convert_options=--sale-date prev-month-end --paid
 `
 
-var tokenNIP = regexp.MustCompile(`\|nip-(\d{10})\|`)
-
 // cmdInit writes a starter config and never overwrites an existing one.
 // nip is filled in from $KSEF_TOKEN when the token carries it.
 func cmdInit(args []string) error {
-	env := "test"
-	if len(args) > 0 {
+	flags := commandFlags("init")
+	if err := parseFlags(flags, args); err != nil {
+		return err
+	}
+	if flags.NArg() > 1 {
+		return usageErr("init", "init takes at most one argument, the environment")
+	}
+
+	args = flags.Args()
+
+	env := defaultEnv
+	if len(args) == 1 {
 		env = args[0]
 	}
-	if _, ok := baseURLs[env]; !ok {
-		return fmt.Errorf("env must be test|demo|prod, got %q", env)
+	if _, known := api.Lookup(env); !known {
+		return fmt.Errorf("env must be %s, got %q", api.EnvironmentChoices(), env)
 	}
 
 	path, _ := configPath()
@@ -47,16 +56,14 @@ func cmdInit(args []string) error {
 	}
 
 	token := os.Getenv("KSEF_TOKEN")
-	nip := ""
-	if m := tokenNIP.FindStringSubmatch(token); m != nil {
-		nip = m[1]
-	}
+	nip, hasNIP := api.TokenNIP(token)
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	// the template holds no token, but the file is for one: owner only
+	err := writeNewMode(path, fmt.Appendf(nil, confTemplate, env, nip), 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("%s already exists, leaving it alone", path)
 	}
@@ -64,18 +71,10 @@ func cmdInit(args []string) error {
 		return err
 	}
 
-	if _, err := fmt.Fprintf(f, confTemplate, env, nip); err != nil {
-		_ = f.Close() // the write error is the one to report
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-
-	fmt.Printf("%s wrote %s (%s)\n", paint(os.Stdout, green, "[  OK  ]"), path,
+	fmt.Printf("%s wrote %s (%s)\n", tag(os.Stdout, green, "OK"), path,
 		envTag(os.Stdout, env))
 
-	if nip == "" {
+	if !hasNIP {
 		fmt.Println("  - set nip= in it")
 	}
 	if token == "" {

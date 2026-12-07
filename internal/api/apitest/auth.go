@@ -84,7 +84,7 @@ func (rt *router) login(authCode int) {
 			return
 		}
 		if req.Challenge != s.challenge || req.ContextIdentifier.Type != "Nip" ||
-			req.ContextIdentifier.Value != "1234567890" {
+			req.ContextIdentifier.Value != s.NIP {
 			t.Errorf("ksef-token request: %+v", req)
 		}
 

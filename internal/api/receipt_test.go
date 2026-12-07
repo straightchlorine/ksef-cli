@@ -126,3 +126,33 @@ func TestReadReceipt(t *testing.T) {
 		t.Errorf("got %+v, %v", documents, err)
 	}
 }
+
+// A receipt names a KSeF number when one of its documents has it, whatever the
+// hash. What is no receipt, or an empty number, is an error.
+func TestReceiptNames(t *testing.T) {
+	two := "<Potwierdzenie" + upoNS + ">" +
+		"<Dokument><NumerKSeFDokumentu>K-1</NumerKSeFDokumentu><SkrotDokumentu>x</SkrotDokumentu></Dokument>" +
+		"<Dokument><NumerKSeFDokumentu> K-2 </NumerKSeFDokumentu><SkrotDokumentu>h</SkrotDokumentu></Dokument>" +
+		"</Potwierdzenie>"
+
+	cases := []struct {
+		name         string
+		upo, number  string
+		wantInReason string
+	}{
+		{"the number", apitest.Receipt("K-1", "h"), "K-1", ""},
+		{"the second document", two, "K-2", ""},
+		{"another number", apitest.Receipt("K-1", "h"), "K-3", "names no document with the KSeF number K-3"},
+		{"empty body", "", "K-1", "EOF"},
+		{"web page", "<html>maintenance</html>", "K-1", "Potwierdzenie"},
+		{"empty number", apitest.Receipt("K-1", "h"), "", "empty"},
+	}
+
+	for _, tc := range cases {
+		err := ReceiptNames([]byte(tc.upo), tc.number)
+		if tc.wantInReason == "" && err != nil ||
+			tc.wantInReason != "" && (err == nil || !strings.Contains(err.Error(), tc.wantInReason)) {
+			t.Errorf("%s: got %v, want %q", tc.name, err, tc.wantInReason)
+		}
+	}
+}

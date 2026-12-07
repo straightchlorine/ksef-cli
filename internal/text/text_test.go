@@ -22,6 +22,27 @@ func TestPrintable(t *testing.T) {
 	}
 }
 
+// Lines stay, tabs become two spaces, and everything that could steer a terminal goes,
+// the carriage return included.
+func TestPrintableLines(t *testing.T) {
+	cases := map[string]string{
+		"<a>\n\t<b>x</b>\n</a>\n":       "<a>\n  <b>x</b>\n</a>\n",
+		"<a>x\x1b]0;pwned\x07y</a>":     "<a>x]0;pwnedy</a>",
+		"a\r\nb\x00c\x7fd\fe\vf":        "a\nbcdef",
+		"c1\u0085\u009b2J\u009f":        "c12J",
+		"a\u202eb\u200bc\ufeffd\u2066e": "abcde",
+		"Müller, Łódź \u00a0\u00ff":     "Müller, Łódź \u00a0\u00ff",
+		"a\xffb":                        "a�b",
+		"":                              "",
+	}
+
+	for in, want := range cases {
+		if got := PrintableLines(in); got != want {
+			t.Errorf("PrintableLines(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // Every zero-width, direction and invisible formatting character goes, and the
 // characters next to each range stay.
 func TestPrintableDropsFormattingCharacters(t *testing.T) {

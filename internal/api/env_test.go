@@ -93,3 +93,13 @@ func TestBaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestEnvironmentNames(t *testing.T) {
+	if got := strings.Join(EnvironmentNames(), " "); got != "test demo prod" {
+		t.Errorf("names %q", got)
+	}
+
+	if got := EnvironmentChoices(); got != "test, demo or prod" {
+		t.Errorf("choices %q", got)
+	}
+}

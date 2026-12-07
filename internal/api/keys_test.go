@@ -216,3 +216,62 @@ func TestWithPublicKeyKeyRefusedTwice(t *testing.T) {
 		t.Errorf("the list was fetched %d times, want 2", n)
 	}
 }
+
+// FetchPublicKey asks KSeF even when a fresh cache holds the list.
+func TestFetchPublicKeyBypassesTheCache(t *testing.T) {
+	c, srv := fakeKSeF(t, 200, 200)
+	if _, _, err := c.PublicKeyFor("SymmetricKeyEncryption"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, id, err := c.FetchPublicKey("SymmetricKeyEncryption"); err != nil || id != srv.SessionKeyID {
+		t.Errorf("got %q, %v", id, err)
+	}
+	if n := srv.KeyFetches.Load(); n != 2 {
+		t.Errorf("the list was fetched %d times, want 2", n)
+	}
+}
+
+// Unlike PublicKeyFor, FetchPublicKey does not fall back to an older cache:
+// when KSeF cannot be reached, that is the answer.
+func TestFetchPublicKeyUnreachableIgnoresTheCache(t *testing.T) {
+	c, _ := fakeKSeF(t, 200, 200)
+	if _, err := c.fetchPublicKeyCerts(); err != nil {
+		t.Fatal(err)
+	}
+
+	c.BaseURL = "http://127.0.0.1:1"
+
+	_, _, err := c.FetchPublicKey("SymmetricKeyEncryption")
+	if err == nil || !IsUnreachable(err) {
+		t.Errorf("want a transport error, got %v", err)
+	}
+}
+
+func TestIsUnreachable(t *testing.T) {
+	c, srv := fakeKSeF(t, 200, 200)
+	moment := time.Date(2030, 6, 1, 12, 0, 0, 0, time.UTC)
+	c.Now = func() time.Time { return moment }
+	srv.KeysValidFrom, srv.KeysValidTo = moment.Add(-48*time.Hour), moment.Add(-24*time.Hour)
+
+	_, _, noKey := c.FetchPublicKey("SymmetricKeyEncryption")
+
+	c.BaseURL = "http://127.0.0.1:1"
+	_, _, dead := c.FetchPublicKey("SymmetricKeyEncryption")
+
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no valid certificate", noKey, false},
+		{"no connection", dead, true},
+		{"no error", nil, false},
+	}
+
+	for _, tc := range cases {
+		if got := IsUnreachable(tc.err); got != tc.want {
+			t.Errorf("%s: got %v for %v, want %v", tc.name, got, tc.err, tc.want)
+		}
+	}
+}
