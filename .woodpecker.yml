@@ -7,6 +7,7 @@ steps:
     commands:
       - test -z "$(gofmt -l .)"
       - go vet ./...
+      - apt-get update -qq && apt-get install -y -qq libxml2-utils >/dev/null # xmllint: FA(3) against the MF schema
       - go test -race ./...
 
   lint:

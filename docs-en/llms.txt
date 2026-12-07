@@ -9,7 +9,7 @@ The program is written in Go and uses only the standard library. The convert com
 - [Introduction](https://ksef.piotrkrzysztof.dev/en/): what the tool does, features, installation and the first commands
 - [KSeF token and environments](https://ksef.piotrkrzysztof.dev/en/token/): generating a token in the taxpayer app, permissions, the KSEF_TOKEN variable and the addresses of test, demo and prod
 - [Configuration](https://ksef.piotrkrzysztof.dev/en/configuration/): the ksef.conf file, its keys, the KSEF_CONFIG variable and what goes to disk
-- [Commands](https://ksef.piotrkrzysztof.dev/en/commands/): init, selfcheck, send, status, list, pull and version, their output and exit codes
+- [Commands](https://ksef.piotrkrzysztof.dev/en/commands/): init, selfcheck, config, send, status, list, pull and version, their output and exit codes
 - [Invoices from Invoify](https://ksef.piotrkrzysztof.dev/en/invoify/): the convert command, custom fields, options, the NBP mid rate and default options in ksef.conf
 - [About](https://ksef.piotrkrzysztof.dev/en/about/): what the tool does not do, code layout, tests, license and author
 

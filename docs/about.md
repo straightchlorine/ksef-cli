@@ -9,18 +9,25 @@ description: "Czego ksef-cli nie robi, jak ułożony jest kod i jak uruchomić t
 
 - Nie tworzy faktur od zera. `convert` zamienia tylko eksport z Invoify:
   fakturę zwolnioną z VAT albo z jedną stawką 23, 8 lub 5%.
-- Nie sprawdza faktury względem schematu XSD. Robi to KSeF przy wysyłce.
+- Nie uruchamia walidatora schematu. `convert` sprawdza dla zapisywanych pól
+  limity długości, wzorce i słowniki kodów ze schematu, a testy projektu
+  walidują wygenerowane faktury względem schematu FA(3) przez `xmllint`. Całą
+  fakturę sprawdza KSeF przy wysyłce.
 - Nie obsługuje logowania certyfikatem (XAdES) ani sesji wsadowych.
 
 ## Rozwój
 
-Cały kod leży w `cmd/ksef/` jako jeden pakiet `main` i korzysta wyłącznie
-z biblioteki standardowej Go.
+Polecenia leżą w `cmd/ksef/` (pakiet `main`), a reszta kodu w `internal/`.
+Całość korzysta wyłącznie z biblioteki standardowej Go.
 
-Faktura ma jeden wspólny model (`invoice.go`), który sprawdza dane i tworzy XML
-FA(3). Invoify jest tylko jednym czytnikiem, który ten model wypełnia
-(`invoify.go`). Nowe pole dodaje się raz w modelu i szablonie, a każdy czytnik
+Faktura ma jeden wspólny model (`internal/fa3`), który sprawdza dane i tworzy
+XML FA(3). Invoify jest tylko jednym czytnikiem, który ten model wypełnia
+(`internal/convert`). Nowe pole dodaje się raz w modelu i szablonie, a każdy czytnik
 może z niego korzystać.
+
+Klient API KSeF jest w `internal/api`. Nie zna pliku konfiguracji, plików faktur
+ani terminala. Udawany serwer KSeF, na którym działają testy klienta i poleceń,
+jest w `internal/api/apitest`.
 
 ```bash
 go test ./...

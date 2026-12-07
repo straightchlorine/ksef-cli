@@ -55,6 +55,14 @@ verified on the test instance that everything is correct.
 
 Keep in mind that every entry in production KSeF has legal consequences.
 According to a [statement by the Ministry of Finance](https://www.gov.pl/web/finanse/przedluzenie-odroczenia-kar-za-bledy-w-stosowaniu-ksef-do-konca-2027-r),
-financial penalties for mistakes in using the system will not be enforced
-until the end of 2027. Issuing invoices in KSeF is nevertheless [mandatory from 1 January 2027](https://ksef.podatki.gov.pl/informacje-ogolne-ksef-20/zakres-obowiazkowego-ksef)
-for all businesses, regardless of their turnover.
+financial penalties for mistakes in using the system are not to be enforced
+until the end of 2027. The act extending the deferral was passed and sent to
+the President on 27 November 2026, and on 27 November 2026 it was not yet
+published in Dziennik Ustaw.
+
+KSeF is [mandatory](https://ksef.podatki.gov.pl/informacje-ogolne-ksef-20/zakres-obowiazkowego-ksef)
+since 1 February 2026 for the largest taxpayers and since 1 April 2026 for the
+others. Until 31 December 2026 a taxpayer whose invoices issued outside KSeF
+stay at or under 10 000 zł a month may still issue them outside KSeF
+([source](https://ksef.podatki.gov.pl/ponizej-10-000-zl/)). From 1 January 2027
+it applies to all.

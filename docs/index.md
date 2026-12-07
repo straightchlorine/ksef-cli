@@ -55,6 +55,14 @@ dopiero po zweryfikowaniu poprawności informacji na instancji testowej.
 
 Pamiętać należy, że każdy wpis na produkcyjną witrynę KSeF ma konsekwencje prawne.
 Zgodnie z [oświadczeniem Ministerstwa Finansów](https://www.gov.pl/web/finanse/przedluzenie-odroczenia-kar-za-bledy-w-stosowaniu-ksef-do-konca-2027-r),
-do końca 2027 roku kary pieniężne za błędy w stosowaniu systemu nie będą jeszcze
-egzekwowane. Publikowanie faktur w KSeF jest jednak [obowiązkowe od 1 stycznia 2027 roku](https://ksef.podatki.gov.pl/informacje-ogolne-ksef-20/zakres-obowiazkowego-ksef)
-dla wszystkich przedsiębiorców - niezależnie od ich dochodów.
+kary pieniężne za błędy w stosowaniu systemu mają nie być egzekwowane do końca
+2027 roku. Ustawa przedłużająca odroczenie została uchwalona i 27 listopada
+2026 roku przekazana Prezydentowi, a 27 listopada 2026 roku nie była jeszcze
+opublikowana w Dzienniku Ustaw.
+
+KSeF jest [obowiązkowy](https://ksef.podatki.gov.pl/informacje-ogolne-ksef-20/zakres-obowiazkowego-ksef)
+od 1 lutego 2026 roku dla największych podatników i od 1 kwietnia 2026 roku
+dla pozostałych. Do 31 grudnia 2026 roku podatnik, którego faktury wystawiane
+poza KSeF nie przekraczają 10 000 zł miesięcznie, może jeszcze wystawiać je
+poza KSeF ([źródło](https://ksef.podatki.gov.pl/ponizej-10-000-zl/)). Od 1
+stycznia 2027 roku obowiązek dotyczy wszystkich.

@@ -9,7 +9,7 @@ Program jest napisany w Go i korzysta wyłącznie z biblioteki standardowej. Pol
 - [Wprowadzenie](https://ksef.piotrkrzysztof.dev/): co robi narzędzie, funkcje, instalacja i pierwsze polecenia
 - [Token KSeF i środowiska](https://ksef.piotrkrzysztof.dev/token/): generowanie tokenu w Aplikacji Podatnika, uprawnienia, zmienna KSEF_TOKEN oraz adresy środowisk test, demo i prod
 - [Konfiguracja](https://ksef.piotrkrzysztof.dev/configuration/): plik ksef.conf, jego klucze, zmienna KSEF_CONFIG i to, co trafia na dysk
-- [Polecenia](https://ksef.piotrkrzysztof.dev/commands/): init, selfcheck, send, status, list, pull i version, ich wynik oraz kody wyjścia
+- [Polecenia](https://ksef.piotrkrzysztof.dev/commands/): init, selfcheck, config, send, status, list, pull i version, ich wynik oraz kody wyjścia
 - [Faktury z Invoify](https://ksef.piotrkrzysztof.dev/invoify/): polecenie convert, pola dodatkowe, opcje, kurs średni NBP i opcje domyślne w ksef.conf
 - [O projekcie](https://ksef.piotrkrzysztof.dev/about/): czego narzędzie nie robi, układ kodu, testy, licencja i autor
 
