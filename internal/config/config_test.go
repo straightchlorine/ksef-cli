@@ -180,7 +180,7 @@ func TestDocsExampleParses(t *testing.T) {
 			continue
 		}
 
-		if cfg.Env != "test" || cfg.NIP != "1234567890" || cfg.Token != "" {
+		if cfg.Env != "test" || cfg.NIP != "1234563218" || cfg.Token != "" {
 			t.Errorf("%s: got %+v", doc, cfg)
 		}
 	}
