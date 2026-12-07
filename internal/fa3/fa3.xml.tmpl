@@ -94,16 +94,12 @@
       <P_8A>{{.Unit}}</P_8A>
 {{- end}}
       <P_8B>{{.Qty}}</P_8B>
-{{- if or $.VATRate $.EUService}}
+{{- /* P_9B and P_11A are for the gross method of art. 106e ust. 7 i 8; an
+     exempt invoice computes no tax, so every invoice shows net prices */}}
       <P_9A>{{.Price}}</P_9A>
       <P_11>{{.Sum}}</P_11>
 {{- /* np II: art. 100 ust. 1 pkt 4 */}}
-      <P_12>{{if $.VATRate}}{{$.VATRate}}{{else}}np II{{end}}</P_12>
-{{- else}}
-      <P_9B>{{.Price}}</P_9B>
-      <P_11A>{{.Sum}}</P_11A>
-      <P_12>zw</P_12>
-{{- end}}
+      <P_12>{{if $.VATRate}}{{$.VATRate}}{{else if $.EUService}}np II{{else}}zw{{end}}</P_12>
 {{- if $.Rate}}
       <KursWaluty>{{esc $.Rate}}</KursWaluty>
 {{- end}}

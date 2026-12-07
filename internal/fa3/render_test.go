@@ -10,6 +10,34 @@ import (
 	"time"
 )
 
+// Every layout writes the net price and value in P_9A and P_11. P_9B and P_11A
+// are for the gross method of art. 106e ust. 7 i 8, which computes tax from
+// the gross value; none of these invoices does.
+func TestRenderLinesShowNetPrices(t *testing.T) {
+	cases := map[string]*Invoice{
+		"exempt":     exemptInvoice(),
+		"vat":        vatInvoice(),
+		"eu service": euServiceInvoice(),
+	}
+
+	for name, inv := range cases {
+		if err := inv.Normalise(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		out, err := inv.Render(testNow)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		s := string(out)
+		if !strings.Contains(s, "<P_9A>") || !strings.Contains(s, "<P_11>") ||
+			strings.Contains(s, "<P_9B>") || strings.Contains(s, "<P_11A>") {
+			t.Errorf("%s: want P_9A and P_11, not P_9B or P_11A:\n%s", name, s)
+		}
+	}
+}
+
 // An invoice built by hand renders to FA(3).
 func TestRenderForeignInvoice(t *testing.T) {
 	inv := foreignInvoice()
@@ -32,11 +60,11 @@ func TestRenderForeignInvoice(t *testing.T) {
 		"<KodKraju>DE</KodKraju>\n      <AdresL1>Str. 1",
 		"<KodWaluty>EUR</KodWaluty>\n    <P_1>2026-03-01</P_1>\n    <P_1M>Kraków</P_1M>",
 		"<P_15>160.00</P_15>",
-		"<P_8B>0.3</P_8B>\n      <P_9B>33.3333</P_9B>\n      <P_11A>10.00</P_11A>",
+		"<P_8B>0.3</P_8B>\n      <P_9A>33.3333</P_9A>\n      <P_11>10.00</P_11>",
 		// a value over 256 characters is split into two entries
 		"<Wartosc>" + strings.Repeat("ż", 256) + "</Wartosc>",
 		"<Wartosc>" + strings.Repeat("ż", 44) + "</Wartosc>",
-		"<P_8A>godz.</P_8A>\n      <P_8B>1.5</P_8B>\n      <P_9B>100.00</P_9B>",
+		"<P_8A>godz.</P_8A>\n      <P_8B>1.5</P_8B>\n      <P_9A>100.00</P_9A>",
 		"<KursWaluty>4.25</KursWaluty>",
 		"<NrRB>PL61109010140000071219812874</NrRB>\n        <SWIFT>WBKPPLPP</SWIFT>",
 		"<NrZamowienia>PO-7</NrZamowienia>",
