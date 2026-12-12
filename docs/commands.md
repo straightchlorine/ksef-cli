@@ -1,6 +1,6 @@
 ---
 title: "Polecenia init, selfcheck, send, list i pull"
-description: "Polecenia ksef: init, selfcheck, config, send, status, list, pull i version. Co wypisują, kiedy send odmawia wysyłki, co znaczy tryb Offline na liście i kody wyjścia."
+description: "Polecenia ksef: init, selfcheck, config, send, status, list, pull i version. Co wypisują, kiedy send odmawia wysyłki, tryb Offline na liście i kody wyjścia."
 ---
 
 # Polecenia

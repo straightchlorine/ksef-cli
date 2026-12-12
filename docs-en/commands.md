@@ -1,6 +1,6 @@
 ---
 title: "The init, selfcheck, send, list and pull commands"
-description: "The ksef commands: init, selfcheck, config, send, status, list, pull and version. What they print, when send refuses to submit, Offline mode in the list, exit codes."
+description: "The ksef commands: init, selfcheck, config, send, status, list, pull and version. What they print, when send refuses, Offline mode in the list, exit codes."
 ---
 
 # Commands
