@@ -11,6 +11,7 @@ The program is written in Go and uses only the standard library. The convert com
 - [Configuration](https://ksef.piotrkrzysztof.dev/en/configuration/): the ksef.conf file, its keys, the KSEF_CONFIG variable and what goes to disk
 - [Commands](https://ksef.piotrkrzysztof.dev/en/commands/): init, selfcheck, config, send, status, list, pull and version, their output and exit codes
 - [Invoices from Invoify](https://ksef.piotrkrzysztof.dev/en/invoify/): the convert command, custom fields, options, the NBP mid rate and default options in ksef.conf
+- [Correcting an exempt invoice](https://ksef.piotrkrzysztof.dev/en/correct/): the correct command, options, what the correction changes, the buyer, date and number, refusals and the output file
 - [About](https://ksef.piotrkrzysztof.dev/en/about/): what the tool does not do, code layout, tests, license and author
 
 ## Optional

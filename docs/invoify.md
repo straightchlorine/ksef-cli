@@ -357,3 +357,6 @@ Ty i Twój księgowy.
 
 Przejrzyj wynikowy XML przed wysyłką. Za treść faktury odpowiada jej
 wystawca.
+
+Fakturę zwolnioną, która jest już w KSeF, a powinna być taką usługą, zmienia
+w nią faktura korygująca; zob. [Korekta faktury zwolnionej](correct.md).

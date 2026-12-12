@@ -24,6 +24,8 @@ The tool does not create invoices from scratch!
 - Works with the test, demo and production environments
 - Converts an [Invoify](https://github.com/al1abb/invoify) invoice (JSON or XML
   export) into an FA(3) XML: VAT-exempt (art. 113), or with a rate of 23, 8 or 5%
+- Writes a correcting invoice, for one case so far: an invoice sent as exempt
+  that should have been a service to an EU business (`ksef correct`)
 - For foreign-currency invoices, fetches the mid rate from NBP's public API
 
 ## Installation

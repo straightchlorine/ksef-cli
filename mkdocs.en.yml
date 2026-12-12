@@ -28,6 +28,7 @@ nav:
   - Configuration: configuration.md
   - Commands: commands.md
   - Invoices from Invoify: invoify.md
+  - Correcting an exempt invoice: correct.md
   - About: about.md
 
 extra:

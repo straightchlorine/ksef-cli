@@ -46,6 +46,7 @@ nav:
   - Konfiguracja: configuration.md
   - Polecenia: commands.md
   - Faktury z Invoify: invoify.md
+  - Korekta faktury zwolnionej: correct.md
   - O projekcie: about.md
 
 plugins:

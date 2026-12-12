@@ -24,6 +24,8 @@ Narzędzie nie tworzy faktur od zera!
 - Działa ze środowiskiem testowym, demo i produkcyjnym
 - Zamienia fakturę z [Invoify](https://github.com/al1abb/invoify) (eksport JSON
   lub XML) na XML FA(3): zwolnioną z VAT (art. 113) albo ze stawką 23, 8 lub 5%
+- Zapisuje fakturę korygującą, na razie dla jednego przypadku: faktury wysłanej
+  jako zwolniona, która powinna być usługą dla firmy z UE (`ksef correct`)
 - Dla faktur w walucie obcej pobiera kurs średni z publicznego API NBP
 
 ## Instalacja

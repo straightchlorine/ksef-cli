@@ -363,3 +363,7 @@ for you and your accountant to check.
 
 Review the resulting XML before submitting it. The issuer is responsible
 for the content of the invoice.
+
+An exempt invoice that is already in KSeF and should be such a service is
+turned into one by a correcting invoice; see
+[Correcting an exempt invoice](correct.md).
