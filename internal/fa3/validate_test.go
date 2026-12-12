@@ -483,6 +483,15 @@ func TestValidateTextLimitsAndPatterns(t *testing.T) {
 		"due date early":  {func(i *Invoice) { i.DueDate = "2016-06-30" }, "due date 2016-06-30 is outside 2016-07-01 to 2050-01-01"},
 		"paid date late":  {func(i *Invoice) { i.PaidDate = "2050-12-31" }, "paid date 2050-12-31 is outside 2016-07-01 to 2050-01-01"},
 		"paid date early": {func(i *Invoice) { i.PaidDate = "2016-06-30" }, "paid date 2016-06-30 is outside"},
+		"half a period of sale": {func(i *Invoice) {
+			i.SaleDate, i.SaleFrom = "", "2026-04-01"
+		}, "a period of sale needs its start and its end"},
+		"a period and a date of sale": {func(i *Invoice) {
+			i.SaleDate, i.SaleFrom, i.SaleTo = "2026-04-30", "2026-04-01", "2026-04-30"
+		}, "a date of sale or a period of sale, not both"},
+		"a period of sale too early": {func(i *Invoice) {
+			i.SaleDate, i.SaleFrom, i.SaleTo = "", "2005-12-31", "2026-04-30"
+		}, "start of the period of sale 2005-12-31 is outside"},
 	}
 
 	for name, tc := range cases {

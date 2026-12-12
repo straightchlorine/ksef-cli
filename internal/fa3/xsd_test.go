@@ -33,11 +33,6 @@ func TestRenderedInvoicesValidateAgainstTheSchema(t *testing.T) {
 		"every field at limits": atLimits,
 	}
 
-	schema, err := filepath.Abs(filepath.Join("testdata", "fa3", "schemat_FA(3)_v1-0E.xsd"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	for name, build := range cases {
 		inv := build()
 		if err := inv.Normalise(); err != nil {
@@ -55,13 +50,35 @@ func TestRenderedInvoicesValidateAgainstTheSchema(t *testing.T) {
 			continue
 		}
 
-		file := filepath.Join(t.TempDir(), "invoice.xml")
-		if err := os.WriteFile(file, out, 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		if b, err := exec.Command("xmllint", "--noout", "--nonet", "--schema", schema, file).CombinedOutput(); err != nil {
-			t.Errorf("%s does not validate:\n%s\n%s", name, b, out)
+		if problems := schemaProblems(t, out); problems != "" {
+			t.Errorf("%s does not validate:\n%s\n%s", name, problems, out)
 		}
 	}
+}
+
+// schemaProblems is what xmllint says of the invoice against the official
+// FA(3) schema, empty when it validates. The test is skipped without xmllint.
+func schemaProblems(t *testing.T, invoice []byte) string {
+	t.Helper()
+
+	if _, err := exec.LookPath("xmllint"); err != nil {
+		t.Skip("xmllint not installed; schema not checked")
+	}
+
+	schema, err := filepath.Abs(filepath.Join("testdata", "fa3", "schemat_FA(3)_v1-0E.xsd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	file := filepath.Join(t.TempDir(), "invoice.xml")
+	if err := os.WriteFile(file, invoice, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := exec.Command("xmllint", "--noout", "--nonet", "--schema", schema, file).CombinedOutput()
+	if err != nil {
+		return string(b)
+	}
+
+	return ""
 }

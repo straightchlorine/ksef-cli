@@ -32,7 +32,10 @@ type Invoice struct {
 	Number, PlaceOfIssue, OrderNumber, Exemption Text
 	Currency                                     string
 	// YYYY-MM-DD once normalised; only Issued is required
-	Issued, SaleDate, DueDate, PaidDate   string
+	Issued, SaleDate, DueDate, PaidDate string
+	// SaleFrom and SaleTo are a period of sale (OkresFa), in place of SaleDate.
+	// Only a correction has one, carried over from its original.
+	SaleFrom, SaleTo                      string
 	Rate                                  string // exchange rate of a non-PLN invoice
 	Seller, Buyer                         Party
 	REGON                                 Text
@@ -46,9 +49,12 @@ type Invoice struct {
 	// EUService marks a service to a business in another EU country, outside
 	// Polish VAT (art. 100 ust. 1 pkt 4): the buyer settles the tax.
 	EUService bool
-	Footer    Text
-	Extras    []Extra
-	Created   string // the time of rendering, set by Render in its own copy
+	// Correction, when set, makes this a correcting invoice (KOR) that shows the
+	// state after the correction; see Correction
+	Correction *Correction
+	Footer     Text
+	Extras     []Extra
+	Created    string // the time of rendering, set by Render in its own copy
 }
 
 // Party is the seller or the buyer of an invoice.

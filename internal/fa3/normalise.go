@@ -16,9 +16,11 @@ var (
 )
 
 // normalise brings the ids, the phone number and the country of a party to
-// their canonical form.
-func (p *Party) normalise() error {
-	p.Phone = Text(notPhone.ReplaceAllString(string(p.Phone), ""))
+// their canonical form. keepPhone leaves the phone number as it is.
+func (p *Party) normalise(keepPhone bool) error {
+	if !keepPhone {
+		p.Phone = Text(notPhone.ReplaceAllString(string(p.Phone), ""))
+	}
 
 	// only separators and a PL prefix go: a foreign number typed here must not turn into a NIP
 	p.NIP = strings.TrimPrefix(strings.ToUpper(nipNoise.ReplaceAllString(p.NIP, "")), "PL")
@@ -86,12 +88,13 @@ func (p *Party) normaliseCountry() {
 // Normalise brings ids, countries and the currency to their canonical form and
 // checks that every date is a day, YYYY-MM-DD. A buyer country that cannot be
 // resolved is left as it was, for Validate. A seller country that cannot be
-// resolved becomes PL.
+// resolved becomes PL. A correction keeps the phone numbers as its original has
+// them, as the original was accepted with them.
 func (inv *Invoice) Normalise() error {
 	inv.Currency = strings.ToUpper(strings.TrimSpace(inv.Currency))
 
 	for _, p := range []*Party{&inv.Seller, &inv.Buyer} {
-		if err := p.normalise(); err != nil {
+		if err := p.normalise(inv.Correction != nil); err != nil {
 			return err
 		}
 	}
@@ -109,6 +112,8 @@ func (inv *Invoice) Normalise() error {
 		required bool
 	}{
 		{"invoice date", &inv.Issued, true}, {"sale date", &inv.SaleDate, false},
+		{"start of the period of sale", &inv.SaleFrom, false},
+		{"end of the period of sale", &inv.SaleTo, false},
 		{"due date", &inv.DueDate, false}, {"paid date", &inv.PaidDate, false},
 	}
 

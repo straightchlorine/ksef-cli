@@ -33,6 +33,10 @@
       <Nazwa>{{.Buyer.Name}}</Nazwa>
     </DaneIdentyfikacyjne>
 {{template "party" .Buyer}}
+{{- /* a changed buyer id: Podmiot2K below holds the one the original had */}}
+{{- if and .Correction .Correction.PriorBuyer}}
+    <IDNabywcy>1</IDNabywcy>
+{{- end}}
     <JST>2</JST>
     <GV>2</GV>
   </Podmiot2>
@@ -45,8 +49,18 @@
     <P_2>{{.Number}}</P_2>
 {{- if .SaleDate}}
     <P_6>{{esc .SaleDate}}</P_6>
+{{- else if .SaleFrom}}
+    <OkresFa>
+      <P_6_Od>{{esc .SaleFrom}}</P_6_Od>
+      <P_6_Do>{{esc .SaleTo}}</P_6_Do>
+    </OkresFa>
 {{- end}}
-{{- if .VATRate}}
+{{- /* a correction shows the difference: the sum leaves P_13_7 for P_13_9, and
+     the total, P_15, is 0 because the amount to pay does not change */}}
+{{- if .Correction}}
+    <P_13_7>-{{.Net}}</P_13_7>
+    <P_13_9>{{.Net}}</P_13_9>
+{{- else if .VATRate}}
     <P_13_{{.VATBucket}}>{{.Net}}</P_13_{{.VATBucket}}>
     <P_14_{{.VATBucket}}>{{.VAT}}</P_14_{{.VATBucket}}>
 {{- else if .EUService}}
@@ -54,7 +68,7 @@
 {{- else}}
     <P_13_7>{{.Net}}</P_13_7>
 {{- end}}
-    <P_15>{{.Gross}}</P_15>
+    <P_15>{{if .Correction}}0.00{{else}}{{.Gross}}{{end}}</P_15>
     <Adnotacje>
       <P_16>2</P_16>
       <P_17>2</P_17>
@@ -76,7 +90,43 @@
         <P_PMarzyN>1</P_PMarzyN>
       </PMarzy>
     </Adnotacje>
-    <RodzajFaktury>VAT</RodzajFaktury>
+    <RodzajFaktury>{{if .Correction}}KOR{{else}}VAT{{end}}</RodzajFaktury>
+{{- with .Correction}}
+{{- if .Reason}}
+    <PrzyczynaKorekty>{{.Reason}}</PrzyczynaKorekty>
+{{- end}}
+{{- /* TypKorekty 1: the effect is on the date of the original */}}
+    <TypKorekty>1</TypKorekty>
+    <DaneFaKorygowanej>
+      <DataWystFaKorygowanej>{{esc .OriginalIssued}}</DataWystFaKorygowanej>
+      <NrFaKorygowanej>{{.OriginalNumber}}</NrFaKorygowanej>
+      <NrKSeF>1</NrKSeF>
+      <NrKSeFFaKorygowanej>{{esc .KsefNumber}}</NrKSeFFaKorygowanej>
+    </DaneFaKorygowanej>
+{{- /* the buyer as the original named it; a buyer with a NIP or an EU VAT number is
+     never changed, so it has an other id or none */}}
+{{- with .PriorBuyer}}
+    <Podmiot2K>
+      <DaneIdentyfikacyjne>
+{{- if .OtherID}}
+        <KodKraju>{{esc .Country}}</KodKraju>
+        <NrID>{{.OtherID}}</NrID>
+{{- else}}
+        <BrakID>1</BrakID>
+{{- end}}
+        <Nazwa>{{.Name}}</Nazwa>
+      </DaneIdentyfikacyjne>
+      <Adres>
+        <KodKraju>{{esc .Country}}</KodKraju>
+        <AdresL1>{{.Addr1}}</AdresL1>
+{{- if .Addr2}}
+        <AdresL2>{{.Addr2}}</AdresL2>
+{{- end}}
+      </Adres>
+      <IDNabywcy>1</IDNabywcy>
+    </Podmiot2K>
+{{- end}}
+{{- end}}
 {{- range .Descriptions}}
     <DodatkowyOpis>
 {{- if .Line}}
@@ -87,6 +137,32 @@
     </DodatkowyOpis>
 {{- end}}
 {{- range $i, $l := .Lines}}
+{{- /* the item as it was, marked StanPrzed, then as it is, both with the same
+     number */}}
+{{- if $.Correction}}
+{{- with index $.Correction.Before $i}}
+    <FaWiersz>
+      <NrWierszaFa>{{inc $i}}</NrWierszaFa>
+      <P_7>{{.Name}}</P_7>
+{{- if .Unit}}
+      <P_8A>{{.Unit}}</P_8A>
+{{- end}}
+      <P_8B>{{esc .Qty}}</P_8B>
+{{- if .Gross}}
+      <P_9B>{{esc .Price}}</P_9B>
+      <P_11A>{{esc .Sum}}</P_11A>
+{{- else}}
+      <P_9A>{{esc .Price}}</P_9A>
+      <P_11>{{esc .Sum}}</P_11>
+{{- end}}
+      <P_12>zw</P_12>
+{{- if $.Rate}}
+      <KursWaluty>{{esc $.Rate}}</KursWaluty>
+{{- end}}
+      <StanPrzed>1</StanPrzed>
+    </FaWiersz>
+{{- end}}
+{{- end}}
     <FaWiersz>
       <NrWierszaFa>{{inc $i}}</NrWierszaFa>
       <P_7>{{.Name}}</P_7>

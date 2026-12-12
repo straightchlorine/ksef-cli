@@ -130,6 +130,9 @@ func (inv *Invoice) Validate() error {
 	if err := inv.checkLines(); err != nil {
 		return err
 	}
+	if err := inv.checkCorrection(); err != nil {
+		return err
+	}
 	if err := inv.checkExtras(); err != nil {
 		return err
 	}
@@ -334,6 +337,13 @@ func (inv *Invoice) texts() []textLimit {
 		{field: "footer", value: inv.Footer, max: 3500, plain: true},
 	}
 
+	if c := inv.Correction; c != nil {
+		texts = append(texts,
+			textLimit{field: "number of the corrected invoice", value: c.OriginalNumber, max: 256},
+			textLimit{field: "reason of the correction", value: c.Reason, max: 256},
+		)
+	}
+
 	texts = append(texts, partyTexts("seller", inv.Seller, false)...)
 	texts = append(texts, partyTexts("buyer", inv.Buyer, !buyerHasID)...)
 
@@ -438,11 +448,21 @@ func (inv *Invoice) checkPatterns() error {
 		return fmt.Errorf("REGON %q is not 9 or 14 digits", string(inv.REGON))
 	}
 
+	// the schema takes P_6 or an OkresFa with both of its dates
+	switch {
+	case (inv.SaleFrom == "") != (inv.SaleTo == ""):
+		return errors.New("a period of sale needs its start and its end (P_6_Od and P_6_Do)")
+	case inv.SaleFrom != "" && inv.SaleDate != "":
+		return errors.New("an invoice has a date of sale or a period of sale, not both")
+	}
+
 	dates := []struct {
 		name, value, from, to string
 	}{
 		{"invoice date", inv.Issued, "2006-01-01", "2050-01-01"},
 		{"sale date", inv.SaleDate, "2006-01-01", "2050-01-01"},
+		{"start of the period of sale", inv.SaleFrom, "2006-01-01", "2050-01-01"},
+		{"end of the period of sale", inv.SaleTo, "2006-01-01", "2050-01-01"},
 		{"due date", inv.DueDate, "2016-07-01", "2050-01-01"},
 		{"paid date", inv.PaidDate, "2016-07-01", "2050-01-01"},
 	}

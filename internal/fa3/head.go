@@ -15,8 +15,11 @@ type HeadLine struct {
 	Quantity string `xml:"P_8B"`
 	NetPrice string `xml:"P_9A"`
 	Price    string `xml:"P_9B"`
+	Sum      string `xml:"P_11"`
+	GrossSum string `xml:"P_11A"`
 	VATRate  string `xml:"P_12"`
 	Rate     string `xml:"KursWaluty"`
+	Before   string `xml:"StanPrzed"` // 1 for an item of a correction as it was
 }
 
 // Head is what the tool reads from an FA invoice.
@@ -41,6 +44,8 @@ type Head struct {
 	SaleFrom  string `xml:"Fa>OkresFa>P_6_Od"`
 	SaleTo    string `xml:"Fa>OkresFa>P_6_Do"`
 	Total     string `xml:"Fa>P_15"`
+	Kind      string `xml:"Fa>RodzajFaktury"`  // VAT, KOR, ...
+	ExemptNet string `xml:"Fa>P_13_7"`         // net total of the exempt sales
 	EUNet     string `xml:"Fa>P_13_9"`         // net total of a service under art. 100 ust. 1 pkt 4
 	Reverse   string `xml:"Fa>Adnotacje>P_18"` // 1 for "odwrotne obciążenie"
 	// VAT1 to VAT3: P_14_1 to P_14_3, VAT at 23%, 8% and 5%
