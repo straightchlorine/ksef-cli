@@ -704,7 +704,7 @@ func TestCheckOutputFile(t *testing.T) {
 	}
 
 	for name, tc := range cases {
-		err := checkOutputFile(tc.invoice, tc.out)
+		err := checkOutputFile(convertWords, tc.invoice, tc.out)
 
 		switch {
 		case tc.want == "" && err != nil:

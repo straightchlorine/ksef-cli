@@ -344,6 +344,7 @@ func TestHelpAndBadFlagsMakeNoRequest(t *testing.T) {
 		{"pull", "-h"}, {"pull", number, "-h"}, {"pull", "-x"},
 		{"list", "-h"}, {"list", "--bad"},
 		{"convert", "-h"}, {"convert", "--bad", "x.json"},
+		{"correct", "-h"}, {"correct", "x.xml", "-h"}, {"correct", "--bad"}, {"help", "correct"},
 		{"help", "selfcheck"}, {"help", "send"}, {"help", "status"}, {"help", "pull"},
 	}
 

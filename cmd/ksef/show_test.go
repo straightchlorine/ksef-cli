@@ -39,6 +39,27 @@ func TestPrintSummary(t *testing.T) {
 	}
 }
 
+func TestPrintSummaryLabelsTheItemsOfACorrection(t *testing.T) {
+	head, err := fa3.ParseHead([]byte(sampleInvoice))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	head.Lines = []fa3.HeadLine{
+		{Name: "Usługa", Quantity: "1", Price: "5.00", Before: "1"},
+		{Name: "Usługa", Quantity: "1", Price: "5.00"},
+		{Name: "Dojazd", Quantity: "1", Before: "1"}, {Name: "Dojazd", Quantity: "1"},
+	}
+
+	got := captured(t, func(w *os.File) { printSummary(w, head) })
+	for _, want := range []string{"  before:  Usługa, 1 x 5.00\n", "  after:   Usługa, 1 x 5.00\n",
+		"  before:  Dojazd, 1\n", "  item:    ... and 1 more\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q:\n%s", want, got)
+		}
+	}
+}
+
 var ansiCode = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 func TestColourXML(t *testing.T) {

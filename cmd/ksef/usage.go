@@ -43,6 +43,15 @@ var helps = []commandHelp{
 		},
 	},
 	{
+		name:     "correct",
+		synopsis: []string{"ksef correct [OPTIONS] ORIGINAL.xml KSEF_NUMBER OUT.xml"},
+		extra: []string{
+			"ORIGINAL.xml is the exempt invoice as it was sent, KSEF_NUMBER its number in",
+			"KSeF (ksef list shows it). OUT.xml is the correcting invoice, to send with",
+			"ksef send.",
+		},
+	},
+	{
 		name:     "send",
 		synopsis: []string{"ksef send FILE.xml"},
 		extra:    []string{"FILE.xml is an FA(3) invoice, as ksef convert writes it."},
@@ -104,6 +113,13 @@ Subcommands:
               earliest of the sale, invoice and paid dates. Options, all
               before the files:
 @CONVERT_OPTIONS@
+  correct     Write the correcting invoice (KOR) that turns an exempt invoice
+              already in KSeF into an EU service: np II, the sum in P_13_9,
+              reverse charge, P_19N, the buyer's EU VAT number. Items and
+              amounts stay; the original shows as it was (StanPrzed) and the
+              total, P_15, is 0. Reads no config and calls no server. Send
+              OUT.xml with ksef send. Options:
+@CORRECT_OPTIONS@
   send        Send a ready FA XML invoice and wait until KSeF accepts it.
               Saves the UPO receipt next to it as FILE.upo.xml and prints the
               KSeF number, the session and a public verification link. Exit 0
@@ -151,7 +167,11 @@ func globalUsage() string {
 	var o convertFlags
 	options := strings.Join(flagLines(convertFlagSet(&o), 14), "\n")
 
-	list := strings.NewReplacer("@CONVERT_OPTIONS@", options, "@ENVS@", api.EnvironmentChoices())
+	var c correctFlags
+	correctOptions := strings.Join(flagLines(correctFlagSet(&c), 14), "\n")
+
+	list := strings.NewReplacer("@CONVERT_OPTIONS@", options, "@CORRECT_OPTIONS@", correctOptions,
+		"@ENVS@", api.EnvironmentChoices())
 
 	return synopsisBlock(append(lines, "ksef -h")) + list.Replace(subcommands)
 }

@@ -28,6 +28,7 @@ var commands = []command{
 	{"selfcheck", cmdSelfcheck},
 	{"config", cmdConfig},
 	{"convert", cmdConvert},
+	{"correct", cmdCorrect},
 	{"send", cmdSend},
 	{"status", cmdStatus},
 	{"list", cmdList},

@@ -123,7 +123,10 @@ func printSummary(w *os.File, h *fa3.Head) {
 }
 
 // printItems lists the first three lines of an invoice, then how many more there are.
+// The items of a correction are labelled "before" and "after".
 func printItems(w *os.File, lines []fa3.HeadLine) {
+	corrects := slices.ContainsFunc(lines, func(l fa3.HeadLine) bool { return l.Before == "1" })
+
 	for i, l := range lines {
 		if i == 3 {
 			field(w, "item", fmt.Sprintf("... and %d more", len(lines)-i))
@@ -136,7 +139,15 @@ func printItems(w *os.File, lines []fa3.HeadLine) {
 			vat = "net + " + l.VATRate + "% VAT"
 		}
 
-		field(w, "item", text.Joined(", ", l.Name, price, vat))
+		label := "item"
+		switch {
+		case l.Before == "1":
+			label = "before"
+		case corrects:
+			label = "after"
+		}
+
+		field(w, label, text.Joined(", ", l.Name, price, vat))
 	}
 }
 

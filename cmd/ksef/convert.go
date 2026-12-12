@@ -40,16 +40,30 @@ type usageError struct{ msg string }
 
 func (e *usageError) Error() string { return e.msg }
 
+// outputWords are the words of the messages about OUT.xml, which name the
+// command that writes it.
+type outputWords struct {
+	command string // convert
+	source  string // INVOICE
+	noun    string // conversion
+	done    string // converted
+}
+
+var (
+	convertWords = outputWords{"convert", "INVOICE", "conversion", "converted"}
+	correctWords = outputWords{"correct", "ORIGINAL.xml", "correction", "corrected"}
+)
+
 // checkOutputFile refuses an OUT.xml that is the invoice itself, or an OUT.xml
 // whose invoice was already sent (its .upo.xml exists).
-func checkOutputFile(invoice, out string) error {
+func checkOutputFile(w outputWords, invoice, out string) error {
 	if sameFile(invoice, out) {
-		return errors.New("OUT.xml is the same file as INVOICE - name another OUT.xml")
+		return errors.New("OUT.xml is the same file as " + w.source + " - name another OUT.xml")
 	}
 
 	// the file KSeF holds must stay as it was sent
 	if upo, sent := receiptOf(out); sent {
-		return fmt.Errorf("%s was already sent (%s exists) - convert to another file", out, upo)
+		return fmt.Errorf("%s was already sent (%s exists) - %s to another file", out, upo, w.command)
 	}
 
 	return nil
@@ -61,7 +75,7 @@ func checkOutputFile(invoice, out string) error {
 // file that differs is replaced only when yes is set or the user says yes; with
 // no terminal to ask on it is a usage error, and on a no the file stays and the
 // error ends the command, so that nothing reads it as a declined send.
-func settleOutputFile(path string, out []byte, yes bool) ([]byte, error) {
+func settleOutputFile(w outputWords, path string, out []byte, yes bool) ([]byte, error) {
 	prepared, err := os.ReadFile(path)
 	switch {
 	case err == nil && fa3.SameInvoice(prepared, out):
@@ -70,7 +84,7 @@ func settleOutputFile(path string, out []byte, yes bool) ([]byte, error) {
 
 		return prepared, nil
 	case err == nil:
-		if err := confirmReplace(path, yes); err != nil {
+		if err := confirmReplace(w, path, yes); err != nil {
 			return nil, err
 		}
 	case !errors.Is(err, fs.ErrNotExist):
@@ -88,19 +102,19 @@ func settleOutputFile(path string, out []byte, yes bool) ([]byte, error) {
 
 // confirmReplace asks whether the file at path, which differs from the
 // conversion, may be replaced. It is an error unless the answer is yes.
-func confirmReplace(path string, yes bool) error {
+func confirmReplace(w outputWords, path string, yes bool) error {
 	if yes {
 		return nil
 	}
 
-	replace, err := confirm(path + " exists and differs from this conversion; " +
+	replace, err := confirm(path + " exists and differs from this " + w.noun + "; " +
 		"if it was sent, keep it (ksef status). Replace it?")
 	if err != nil {
-		return &usageError{path + " exists and differs from this conversion and there is no " +
-			"terminal to ask on - run convert on a terminal or pass --yes"}
+		return &usageError{path + " exists and differs from this " + w.noun + " and there is no " +
+			"terminal to ask on - run " + w.command + " on a terminal or pass --yes"}
 	}
 	if !replace {
-		return fmt.Errorf("%s left as it was; nothing converted or sent", path)
+		return fmt.Errorf("%s left as it was; nothing %s or sent", path, w.done)
 	}
 
 	return nil
@@ -134,7 +148,7 @@ func promptAndSend(cfg *Config, f invoiceFile) error {
 // writeConverted writes the invoice to path, shows what it says, and returns
 // what the file holds.
 func writeConverted(path string, conv *convert.Result, warnings []string, yes bool) ([]byte, error) {
-	out, err := settleOutputFile(path, conv.XML, yes)
+	out, err := settleOutputFile(convertWords, path, conv.XML, yes)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +258,7 @@ func cmdConvert(args []string) error {
 		return err
 	}
 	if len(files) == 2 {
-		if err := checkOutputFile(files[0], files[1]); err != nil {
+		if err := checkOutputFile(convertWords, files[0], files[1]); err != nil {
 			return err
 		}
 	}
