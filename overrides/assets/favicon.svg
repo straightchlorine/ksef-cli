@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- an invoice -->
+  <rect width="64" height="64" rx="14" fill="#0c1a24"/>
+  <path d="M16 8h32v48l-8-8-8 8-8-8-8 8z" fill="#38bdf8"/>
+  <path d="M24 16h16v4H24zM24 24h16v4H24zM24 32h16v4H24z" fill="#0c1a24"/>
+</svg>
