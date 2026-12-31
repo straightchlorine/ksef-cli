@@ -8,7 +8,13 @@ Submitting invoices to KSeF from the command line.
 
 </div>
 
-<br>
+<p align="center">
+  <img src="docs/send.png"
+       alt="Terminal: ksef send submits faktura.xml to KSeF and prints the KSeF number it was given, a summary of the 4600 EUR invoice, the UPO file and the verification link."
+       width="800">
+</p>
+
+<p align="center"><sub>Made-up data, answered by a fake KSeF server.</sub></p>
 
 You provide a ready FA(3) invoice XML file. `ksef` then logs in with a token,
 encrypts the invoice, submits it and waits until KSeF accepts it.
@@ -45,6 +51,14 @@ ksef send invoice.xml      # submits the invoice, saves invoice.upo.xml
 ksef list                  # invoices issued this year
 ksef pull KSEF_NUMBER      # downloads an invoice as stored in KSeF
 ```
+
+<p align="center">
+  <img src="docs/list.png"
+       alt="Terminal: ksef list shows seven invoices issued in 2026 with date, number, gross amount, buyer, mode and KSeF number."
+       width="800">
+</p>
+
+<p align="center"><sub>Made-up data, answered by a fake KSeF server.</sub></p>
 
 Start with the test environment. Switch to production only after you have
 verified on the test instance that everything is correct.

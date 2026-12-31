@@ -8,7 +8,13 @@ Wysyłanie faktur do KSeF z wiersza poleceń.
 
 </div>
 
-<br>
+<p align="center">
+  <img src="docs/send.png"
+       alt="Terminal: ksef send wysyła faktura.xml do KSeF, wypisuje nadany numer KSeF, podsumowanie faktury na 4600 EUR, plik UPO i link do weryfikacji."
+       width="800">
+</p>
+
+<p align="center"><sub>Dane przykładowe, odpowiedzi z atrapy KSeF.</sub></p>
 
 Należy podać gotowy plik XML faktury FA(3). `ksef` następnie loguje się tokenem,
 szyfruje fakturę, wysyła ją i czeka, aż KSeF ją przyjmie.
@@ -46,6 +52,14 @@ ksef list                  # faktury wystawione w tym roku
 ksef pull NUMER_KSEF       # pobiera fakturę zapisaną w KSeF
 ```
 
+<p align="center">
+  <img src="docs/list.png"
+       alt="Terminal: ksef list pokazuje siedem faktur wystawionych w 2026 roku: datę, numer, kwotę brutto, nabywcę, tryb i numer KSeF."
+       width="800">
+</p>
+
+<p align="center"><sub>Dane przykładowe, odpowiedzi z atrapy KSeF.</sub></p>
+
 Zacznij od środowiska testowego. Zmiana na środowisko produkcyjne powinna nastąpić
 dopiero po zweryfikowaniu poprawności informacji na instancji testowej.
 
@@ -67,10 +81,6 @@ stycznia 2027 roku obowiązek dotyczy wszystkich.
 
 Konfiguracja, token, opis poleceń i środowisk: <https://ksef.piotrkrzysztof.dev>.
 Ta sama dokumentacja po angielsku: <https://ksef.piotrkrzysztof.dev/en/>.
-
-## Licencja
-
-Licencja MIT. Szczegóły w pliku [LICENSE](LICENSE).
 
 ---
 
